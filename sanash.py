@@ -1,16 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-Telegram guruhlaridagi screenshotlarni sanab, Targibot.xlsx jadvaliga yozadigan dastur.
+Telegram "Targ'ibot" papkasidagi guruhlarga tashlangan IMKON screenshotlarini kunma-kun
+sanab, Targibot.xlsx jadvaliga yozadigan dastur.
 
 Ishlatish (odatda .bat fayllar orqali):
-    python sanash.py guruhlar     -> Telegramdagi guruhlaringizni topib, guruhlar.xlsx yaratadi
+    python sanash.py kirish       -> Telegramga kirish (QR kod yoki telefon kodi) va papkani tekshirish
+    python sanash.py guruhlar     -> papkadagi guruhlarni filiallarga moslab, guruhlar.xlsx yaratadi
     python sanash.py sanash       -> bo'sh kataklarni sanab, Excelga yozadi
-    python sanash.py tekshirish   -> o'zingiz yozgan kataklarni qayta sanab, tekshiruv.xlsx ga solishtiradi
+    python sanash.py tekshirish [kun ...]
+                                  -> siz qo'lda yozgan kataklarni qayta sanab, tekshiruv.xlsx ga
+                                     solishtiradi (masalan: tekshirish 05.12.2026)
 
-Dastur faqat O'QIYDI: Telegramga hech narsa yubormaydi, hech narsani o'chirmaydi.
+Dastur Telegramda faqat O'QIYDI: hech narsa yubormaydi, hech narsani o'chirmaydi.
 """
 
 import asyncio
+import base64
+import concurrent.futures
 import configparser
 import datetime as dt
 import difflib
@@ -22,10 +28,14 @@ import os
 import re
 import shutil
 import sys
+import traceback
+from collections import namedtuple
 from copy import copy
 
 try:
     import openpyxl
+    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.datavalidation import DataValidation
 except ImportError:  # pragma: no cover
@@ -34,13 +44,23 @@ except ImportError:  # pragma: no cover
 
 PAPKA = os.path.dirname(os.path.abspath(__file__))
 SOZLAMALAR = os.path.join(PAPKA, "sozlamalar.ini")
+SOZLAMALAR_NAMUNA = os.path.join(PAPKA, "sozlamalar_namuna.ini")
 GURUHLAR_FAYL = os.path.join(PAPKA, "guruhlar.xlsx")
 KESH_FAYL = os.path.join(PAPKA, "kesh.json")
+YOZILGANLAR_FAYL = os.path.join(PAPKA, "yozilganlar.json")
 TEKSHIRUV_FAYL = os.path.join(PAPKA, "tekshiruv.xlsx")
+QR_HTML = os.path.join(PAPKA, "qr_kod.html")
+XATO_LOG = os.path.join(PAPKA, "xato.log")
 SESSIYA = os.path.join(PAPKA, "sessiya")
 
 TOSHKENT = dt.timezone(dt.timedelta(hours=5))
 EXCEL_0 = dt.datetime(1899, 12, 30)
+ZAXIRA_SONI = 100  # zaxira papkasida eng ko'pi bilan shuncha nusxa saqlanadi
+
+MOSLIK_VARAQ = "Moslik"
+PAPKA_VARAQ = "Papkadagi guruhlar"
+
+Guruh = namedtuple("Guruh", "id nom turi entity")
 
 
 class Xato(Exception):
@@ -51,36 +71,58 @@ class Xato(Exception):
 
 def sozlamalarni_oqish(yol=SOZLAMALAR):
     if not os.path.exists(yol):
-        raise Xato("sozlamalar.ini topilmadi. U sanash.py bilan bitta papkada bo'lishi kerak.")
-    cp = configparser.ConfigParser(inline_comment_prefixes=(";", "#"))
-    cp.read(yol, encoding="utf-8-sig")
+        if yol == SOZLAMALAR and os.path.exists(SOZLAMALAR_NAMUNA):
+            shutil.copyfile(SOZLAMALAR_NAMUNA, yol)
+            print("sozlamalar.ini yaratildi (sozlamalar_namuna.ini dan nusxa).")
+        else:
+            raise Xato("sozlamalar.ini topilmadi. U sanash.py bilan bitta papkada bo'lishi kerak.")
+    cp = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
+    try:
+        try:
+            cp.read(yol, encoding="utf-8-sig")
+        except UnicodeDecodeError:  # Notepad "ANSI" qilib saqlagan bo'lsa
+            cp.read(yol, encoding="cp1251")
+    except configparser.Error as e:
+        raise Xato(f"sozlamalar.ini da yozuv xatosi bor: {e}")
     s = {}
     s["api_id"] = cp.get("telegram", "api_id", fallback="").strip()
     s["api_hash"] = cp.get("telegram", "api_hash", fallback="").strip()
+    s["papka"] = cp.get("telegram", "papka", fallback="Targ'ibot").strip()
+    if not s["papka"]:
+        raise Xato("sozlamalar.ini da papka nomi yozilmagan ([telegram] bo'limida: papka = Targ'ibot).")
     s["excel"] = cp.get("excel", "fayl", fallback="Targibot.xlsx").strip()
     if not os.path.isabs(s["excel"]):
         s["excel"] = os.path.join(PAPKA, s["excel"])
     s["varaq"] = cp.get("excel", "varaq", fallback="").strip()
     s["boshlanish"] = sana_oqish(cp.get("sanash", "boshlanish", fallback="01.12.2026"))
     s["tugash"] = sana_oqish(cp.get("sanash", "tugash", fallback="31.12.2026"))
+    if s["tugash"] < s["boshlanish"]:
+        raise Xato("sozlamalar.ini da 'tugash' sanasi 'boshlanish' dan oldin bo'lib qolgan.")
     s["rejim"] = cp.get("sanash", "rejim", fallback="imkon").strip().lower()
     if s["rejim"] not in ("imkon", "hammasi"):
         raise Xato("sozlamalar.ini da rejim faqat 'imkon' yoki 'hammasi' bo'lishi mumkin.")
-    belgilar = cp.get("sanash", "belgilar", fallback="IMKON, SIMFONIYA, 73 240 04 40")
+    belgilar = cp.get("sanash", "belgilar", fallback="IMKON, yangi yil simfoniyasi, 73 240 04 40")
     s["belgilar"] = [b.strip() for b in belgilar.split(",") if b.strip()]
+    if s["rejim"] == "imkon" and not s["belgilar"]:
+        raise Xato("sozlamalar.ini da 'belgilar' bo'sh. Masalan: belgilar = IMKON, yangi yil simfoniyasi, 73 240 04 40")
+    try:
+        s["min_nisbat"] = float(cp.get("sanash", "min_nisbat", fallback="0").replace(",", ".") or 0)
+    except ValueError:
+        raise Xato("sozlamalar.ini da min_nisbat son bo'lishi kerak (masalan 0 yoki 1.5).")
     s["ustiga_yozish"] = ha_yoq(cp.get("sanash", "qolda_yozilganni_ozgartirish", fallback="yoq"))
+    s["dastur_qayta"] = ha_yoq(cp.get("sanash", "dastur_yozganini_qayta_sanash", fallback="yoq"))
     s["bugun_ham"] = ha_yoq(cp.get("sanash", "bugunni_ham_sanash", fallback="yoq"))
     return s
 
 
 def ha_yoq(matn):
-    m = matn.strip().lower().replace("'", "").replace("‘", "").replace("’", "")
+    m = matn.strip().lower().replace("'", "").replace("‘", "").replace("’", "").replace("ʻ", "")
     return m in ("ha", "xa", "yes", "1", "true")
 
 
 def sana_oqish(matn):
     matn = matn.strip()
-    for f in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+    for f in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
         try:
             return dt.datetime.strptime(matn, f).date()
         except ValueError:
@@ -100,10 +142,10 @@ _KIRILL = {
 
 
 def normal_nom(matn):
-    """Guruh/filial nomini solishtirish uchun bir xil ko'rinishga keltiradi."""
+    """Guruh/filial/papka nomini solishtirish uchun bir xil ko'rinishga keltiradi (kirill -> lotin)."""
     m = str(matn or "").lower()
     m = "".join(_KIRILL.get(h, h) for h in m)
-    m = re.sub(r"[^a-z]", "", m)
+    m = re.sub(r"[^a-z0-9]", "", m)
     # Lotin yozuvidagi turli imlolarni yaqinlashtirish
     m = m.replace("x", "h").replace("q", "k").replace("sh", "s").replace("ch", "c")
     return m
@@ -126,48 +168,89 @@ def oxshashlik(filial_n, guruh_n):
     return eng
 
 
+def eng_mos_filial(filiallar, guruh_nomi, chegara=0.8):
+    """Guruh nomiga eng mos filial va ball (teng bo'lsa nomi uzunrog'i). Topilmasa (None, ball)."""
+    gn = normal_nom(guruh_nomi)
+    eng, engf = 0.0, None
+    for f in filiallar:
+        fn = normal_nom(f)
+        b = oxshashlik(fn, gn)
+        if b > eng + 1e-9 or (abs(b - eng) < 1e-9 and engf is not None and len(fn) > len(normal_nom(engf))):
+            eng, engf = b, f
+    return (engf if eng >= chegara else None), eng
+
+
 def moslik_taklif(filiallar, guruhlar, chegara=0.8):
     """
     filiallar: barcha filial nomlari (guruhi bor-yo'qligidan qat'i nazar, raqobat uchun)
     guruhlar: [(nom, id), ...]
     Qaytaradi: {filial: [(ball, guruh_nomi, id), ...] eng yaxshisi birinchi}
-    Har bir guruh faqat bitta filialga (eng mos, teng bo'lsa nomi uzunrog'iga) beriladi.
+    Har bir guruh faqat bitta filialga (eng mos) beriladi.
     """
     natija = {f: [] for f in filiallar}
-    fn = {f: normal_nom(f) for f in filiallar}
     for gnom, gid in guruhlar:
-        gn = normal_nom(gnom)
-        bonus = 0.05 if re.search(r"targ|reklam|imkon", gn) else 0.0
-        eng, engf = 0.0, None
-        for f in filiallar:
-            b = oxshashlik(fn[f], gn)
-            if b > eng + 1e-9 or (abs(b - eng) < 1e-9 and engf is not None and len(fn[f]) > len(fn[engf])):
-                eng, engf = b, f
-        if engf is not None and eng >= chegara:
-            natija[engf].append((eng + bonus, gnom, gid))
+        f, ball = eng_mos_filial(filiallar, gnom, chegara)
+        if f is not None:
+            bonus = 0.05 if re.search(r"targ|reklam|imkon", normal_nom(gnom)) else 0.0
+            natija[f].append((ball + bonus, gnom, gid))
     for f in natija:
         natija[f].sort(key=lambda x: -x[0])
     return natija
 
 
-def belgi_bormi(ocr_matn, belgilar):
-    """OCR o'qigan matnda belgilardan biri bormi (IMKON, telefon raqami va h.k.)."""
+def _belgi_naqsh(belgi):
+    """Belgi so'zi/iborasi uchun regex: butun so'z sifatida, OCR adashishlariga chidamli (0/O, 1/I)."""
+    soz_naqsh = []
+    for soz in re.findall(r"[A-Z0-9]+", belgi.upper()):
+        harf = []
+        for h in soz:
+            if h in "O0":
+                harf.append("[O0]")
+            elif h in "I1":
+                harf.append("[I1L|]")
+            else:
+                harf.append(re.escape(h))
+        soz_naqsh.append("".join(harf))
+    if not soz_naqsh:
+        return None
+    return re.compile(r"(?<![A-Z0-9])" + r"[^A-Z0-9]{0,3}".join(soz_naqsh) + r"(?![A-Z0-9])")
+
+
+def belgi_topish(ocr_matn, belgilar):
+    """OCR o'qigan matnda qaysi belgi bor (IMKON, telefon raqami...). Topilmasa None."""
     if not ocr_matn:
-        return False
+        return None
     katta = ocr_matn.upper()
     faqat_raqam = re.sub(r"\D", "", katta)
-    harflar = re.sub(r"[^A-Z0-9]", "", katta).replace("0", "O").replace("1", "I")
     for b in belgilar:
-        bu = b.upper()
-        if re.fullmatch(r"[\d\s\-()+]+", bu):
-            r = re.sub(r"\D", "", bu)
+        if re.fullmatch(r"[\d\s\-()+]+", b):
+            r = re.sub(r"\D", "", b)
             if r and r in faqat_raqam:
-                return True
+                return b
         else:
-            h = re.sub(r"[^A-Z0-9]", "", bu).replace("0", "O").replace("1", "I")
-            if h and h in harflar:
-                return True
-    return False
+            n = _belgi_naqsh(b)
+            if n is not None and n.search(katta):
+                return b
+    return None
+
+
+def belgi_bormi(ocr_matn, belgilar):
+    return belgi_topish(ocr_matn, belgilar) is not None
+
+
+def rasm_baho(info, s):
+    """Kesh/OCR ma'lumotidan qaror: (sanaladimi, sabab)."""
+    if not info:
+        return False, "o'qilmadi"
+    if info.get("x"):
+        return False, "rasm buzilgan"
+    w, h = info.get("w") or 0, info.get("h") or 0
+    if s.get("min_nisbat") and w and h / w < s["min_nisbat"]:
+        return False, f"tik screenshot emas ({w}x{h})"
+    b = belgi_topish(info.get("t", ""), s["belgilar"])
+    if b:
+        return True, f"topildi: {b}"
+    return False, "belgi yo'q"
 
 
 # --------------------------------------------------------------------- sanalar
@@ -194,6 +277,14 @@ def oxirgi_kun(s, bugun=None):
     return min(s["tugash"], chek)
 
 
+def kunlar_oraligi(bosh, oxir):
+    return [bosh + dt.timedelta(days=i) for i in range((oxir - bosh).days + 1)]
+
+
+def sana_matn(kun):
+    return kun.strftime("%d.%m.%Y")
+
+
 # ---------------------------------------------------------------------- Excel
 
 def katak_sana(qiymat):
@@ -201,10 +292,10 @@ def katak_sana(qiymat):
         return qiymat.date()
     if isinstance(qiymat, dt.date):
         return qiymat
-    if isinstance(qiymat, (int, float)) and 40000 <= qiymat <= 60000:
+    if isinstance(qiymat, (int, float)) and not isinstance(qiymat, bool) and 40000 <= qiymat <= 60000:
         return (EXCEL_0 + dt.timedelta(days=int(qiymat))).date()
     if isinstance(qiymat, str):
-        m = re.fullmatch(r"\s*(\d{1,2})[./](\d{1,2})[./](\d{4})\s*", qiymat)
+        m = re.fullmatch(r"\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})\s*", qiymat)
         if m:
             try:
                 return dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
@@ -217,21 +308,56 @@ def bosh_katakmi(qiymat):
     return qiymat is None or (isinstance(qiymat, str) and qiymat.strip() == "")
 
 
+def excel_ochiqmi(yol):
+    """Windows da Excel ochiq faylni qulflaydi: yozish uchun ochib ko'ramiz."""
+    try:
+        with open(yol, "r+b"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def atomik_saqlash(wb, yol):
+    tmp = yol + ".tmp"
+    try:
+        wb.save(tmp)
+        os.replace(tmp, yol)
+    except PermissionError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise Xato(f"{os.path.basename(yol)} ochiq turibdi. Uni Excelda yoping va dasturni qayta ishga tushiring.")
+
+
 class Jadval:
     """Targibot jadvalini o'qish va yozish."""
 
     def __init__(self, yol, varaq_nomi=""):
         self.yol = yol
         if not os.path.exists(yol):
-            raise Xato(f"Excel fayl topilmadi: {yol}\nFaylni dastur papkasiga qo'ying yoki sozlamalar.ini da yo'lini yozing.")
-        self.wb = openpyxl.load_workbook(yol)
-        varaqlar = [self.wb[varaq_nomi]] if varaq_nomi else self.wb.worksheets
+            raise Xato(f"Excel fayl topilmadi: {yol}\n"
+                       "Targibot.xlsx ni dastur papkasiga qo'ying yoki sozlamalar.ini da yo'lini yozing.")
+        try:
+            self.wb = openpyxl.load_workbook(yol)
+            self._qiymatlar = openpyxl.load_workbook(yol, data_only=True)  # formulali sarlavhalar uchun
+        except PermissionError:
+            raise Xato("Excel fayl ochiq turibdi. Uni Excelda yoping va dasturni qayta ishga tushiring.")
+        except Exception as e:
+            raise Xato(f"Excel faylni ochib bo'lmadi ({e.__class__.__name__}: {e}). Fayl .xlsx formatida bo'lishi kerak.")
+        varaqlar = list(self.wb.worksheets)
+        if varaq_nomi and varaq_nomi in self.wb.sheetnames:
+            varaqlar = [self.wb[varaq_nomi]] + [w for w in varaqlar if w.title != varaq_nomi]
         for ws in varaqlar:
             if self._sarlavha_top(ws):
                 self.ws = ws
+                self.ws_q = self._qiymatlar[ws.title]
                 break
         else:
-            raise Xato("Jadvalda 'Filial nomi' va 'Targ'ibot guruhlari' ustunlari topilmadi.")
+            raise Xato("Jadvalda 'Filial nomi' va 'Targ'ibot guruhlari' ustunlari topilmadi.\n"
+                       "Sarlavha qatorida shu ikki ustun nomi yozilgan bo'lishi kerak.")
         self._qatorlar()
 
     def _sarlavha_top(self, ws):
@@ -250,12 +376,19 @@ class Jadval:
                 return True
         return False
 
+    def _sarlavha_sana(self, c):
+        v = self.ws.cell(self.sarlavha, c).value
+        s = katak_sana(v)
+        if s is None and isinstance(v, str) and v.startswith("="):
+            s = katak_sana(self.ws_q.cell(self.sarlavha, c).value)
+        return s
+
     def _qatorlar(self):
         ws = self.ws
         self.sana_col = {}
         for c in range(self.g_col + 1, ws.max_column + 1):
-            s = katak_sana(ws.cell(self.sarlavha, c).value)
-            if s:
+            s = self._sarlavha_sana(c)
+            if s and s not in self.sana_col:
                 self.sana_col[s] = c
         self.qatorlar = []  # (qator, filial, guruhi_bormi)
         for r in range(self.sarlavha + 1, ws.max_row + 1):
@@ -263,32 +396,30 @@ class Jadval:
             if bosh_katakmi(f):
                 continue
             g = ws.cell(r, self.g_col).value
-            self.qatorlar.append((r, str(f).strip(), isinstance(g, str) and g.strip() == "+"))
+            plus = isinstance(g, str) and g.strip() in ("+", "＋")
+            self.qatorlar.append((r, str(f).strip(), plus))
 
     def sanalarni_qosh(self, kunlar):
-        """Yetishmayotgan sana ustunlarini oxirgi sana ustuni uslubida qo'shadi."""
+        """Yetishmayotgan sana ustunlarini oxirgi sana ustuni uslubida (xuddi shu formatda) qo'shadi."""
         ws = self.ws
         qoshildi = []
         for kun in sorted(kunlar):
             if kun in self.sana_col:
                 continue
-            if self.sana_col:
-                namuna = max(self.sana_col.values())
-            else:
-                namuna = None
-            yangi = ws.max_column + 1
-            # Oxirgi sana ustunidan keyingi bo'sh ustunga yozamiz
+            namuna = max(self.sana_col.values()) if self.sana_col else None
             if namuna is not None:
                 yangi = namuna + 1
                 while not bosh_katakmi(ws.cell(self.sarlavha, yangi).value):
                     yangi += 1
+            else:
+                yangi = max(ws.max_column, self.g_col) + 1
             sk = ws.cell(self.sarlavha, yangi)
             if namuna is not None:
                 nk = ws.cell(self.sarlavha, namuna)
-                if isinstance(nk.value, (int, float)) and not isinstance(nk.value, bool):
-                    sk.value = (dt.datetime(kun.year, kun.month, kun.day) - EXCEL_0).days
-                else:
+                if isinstance(nk.value, dt.datetime):
                     sk.value = dt.datetime(kun.year, kun.month, kun.day)
+                else:
+                    sk.value = (dt.datetime(kun.year, kun.month, kun.day) - EXCEL_0).days
                 self._uslub(nk, sk)
                 for r in range(self.sarlavha + 1, ws.max_row + 1):
                     self._uslub(ws.cell(r, namuna), ws.cell(r, yangi))
@@ -296,8 +427,7 @@ class Jadval:
                 if kenglik:
                     ws.column_dimensions[get_column_letter(yangi)].width = kenglik
             else:
-                sk.value = dt.datetime(kun.year, kun.month, kun.day)
-                sk.number_format = "dd.mm.yyyy"
+                sk.value = (dt.datetime(kun.year, kun.month, kun.day) - EXCEL_0).days
             self.sana_col[kun] = yangi
             qoshildi.append(kun)
         return qoshildi
@@ -313,38 +443,81 @@ class Jadval:
             ga.alignment = copy(dan.alignment)
 
     def qiymat(self, qator, kun):
+        if kun not in self.sana_col:
+            return None
         return self.ws.cell(qator, self.sana_col[kun]).value
 
     def yoz(self, qator, kun, son):
         self.ws.cell(qator, self.sana_col[kun]).value = son
 
+    def zaxira(self):
+        """Jadvalning hozirgi holatini zaxira/ papkasiga nusxalaydi (eskilarini tozalaydi)."""
+        zaxira_papka = os.path.join(os.path.dirname(self.yol), "zaxira")
+        os.makedirs(zaxira_papka, exist_ok=True)
+        nom, kengaytma = os.path.splitext(os.path.basename(self.yol))
+        vaqt = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        manzil = os.path.join(zaxira_papka, f"{nom}_{vaqt}{kengaytma}")
+        shutil.copy2(self.yol, manzil)
+        eski = sorted(f for f in os.listdir(zaxira_papka) if f.startswith(nom + "_") and f.endswith(kengaytma))
+        for f in eski[:-ZAXIRA_SONI]:
+            try:
+                os.remove(os.path.join(zaxira_papka, f))
+            except OSError:
+                pass
+        return manzil
+
     def saqlash(self):
-        """Birinchi saqlashdan oldin asl faylning nusxasini zaxira/ papkasiga qo'yadi."""
+        atomik_saqlash(self.wb, self.yol)
+
+
+class Yozilganlar:
+    """Dastur o'zi yozgan kataklar ro'yxati: qo'lda yozilganlarni dastur yozganlaridan ajratish uchun."""
+
+    def __init__(self, yol=None):
+        self.yol = yol = yol or YOZILGANLAR_FAYL
+        self.d = {}
+        if os.path.exists(yol):
+            try:
+                with open(yol, encoding="utf-8") as f:
+                    self.d = json.load(f)
+            except Exception:
+                self.d = {}
+
+    @staticmethod
+    def _k(filial, kun):
+        return f"{filial}|{kun.isoformat()}"
+
+    def belgila(self, filial, kun, son):
+        self.d[self._k(filial, kun)] = son
+
+    def dastur_yozganmi(self, filial, kun, qiymat):
+        k = self._k(filial, kun)
+        if k not in self.d:
+            return False
         try:
-            if not getattr(self, "_zaxiralandi", False):
-                zaxira_papka = os.path.join(os.path.dirname(self.yol), "zaxira")
-                os.makedirs(zaxira_papka, exist_ok=True)
-                nom, kengaytma = os.path.splitext(os.path.basename(self.yol))
-                vaqt = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-                shutil.copy2(self.yol, os.path.join(zaxira_papka, f"{nom}_{vaqt}{kengaytma}"))
-                self._zaxiralandi = True
-            self.wb.save(self.yol)
-        except PermissionError:
-            raise Xato("Excel fayl ochiq turibdi. Uni Excelda yoping va dasturni qayta ishga tushiring.")
+            return float(self.d[k]) == float(qiymat)
+        except (TypeError, ValueError):
+            return False
+
+    def saqla(self):
+        tmp = self.yol + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.d, f, ensure_ascii=False, indent=0)
+        os.replace(tmp, self.yol)
 
 
-def kerakli_kataklar(jadval, s, moslik, rejim_tekshirish=False, bugun=None):
+def kerakli_kataklar(jadval, s, moslik, yozilganlar, rejim="sanash", bugun=None, faqat_kunlar=None):
     """
     Qaysi (qator, filial, kun) kataklarni sanash kerakligini aniqlaydi.
-    rejim_tekshirish=False: bo'sh kataklar (yoki ustiga_yozish=ha bo'lsa hammasi)
-    rejim_tekshirish=True: faqat qo'lda yozilgan kataklar
+    rejim="sanash": bo'sh kataklar (+ sozlamaga qarab qo'lda/dastur yozganlari)
+    rejim="tekshirish": faqat qo'lda yozilgan kataklar
+    moslik: {filial: [guruh_id, ...]}
+    Qaytaradi: (kataklar, guruhsiz_filiallar)
     """
     tugash = oxirgi_kun(s, bugun)
-    kunlar = []
-    k = s["boshlanish"]
-    while k <= tugash:
-        kunlar.append(k)
-        k += dt.timedelta(days=1)
+    kunlar = kunlar_oraligi(s["boshlanish"], tugash) if tugash >= s["boshlanish"] else []
+    if faqat_kunlar:
+        kunlar = [k for k in kunlar if k in faqat_kunlar]
     natija, guruhsiz = [], []
     for qator, filial, bor in jadval.qatorlar:
         if not bor:
@@ -353,99 +526,169 @@ def kerakli_kataklar(jadval, s, moslik, rejim_tekshirish=False, bugun=None):
             guruhsiz.append(filial)
             continue
         for kun in kunlar:
-            v = jadval.qiymat(qator, kun) if kun in jadval.sana_col else None
-            bosh = bosh_katakmi(v)
-            if rejim_tekshirish:
-                if not bosh:
+            v = jadval.qiymat(qator, kun)
+            if bosh_katakmi(v):
+                if rejim == "sanash":
                     natija.append((qator, filial, kun))
-            elif bosh or s["ustiga_yozish"]:
+                continue
+            dasturniki = yozilganlar.dastur_yozganmi(filial, kun, v)
+            if rejim == "tekshirish":
+                if not dasturniki:
+                    natija.append((qator, filial, kun))
+            elif (dasturniki and s["dastur_qayta"]) or (not dasturniki and s["ustiga_yozish"]):
                 natija.append((qator, filial, kun))
     return natija, guruhsiz
 
 
 # ------------------------------------------------------------- guruhlar.xlsx
 
-def guruhlar_fayl_yoz(yol, filiallar_plus, taklif, barcha, eski=None):
+def korinadigan_nomlar(guruhlar):
+    """Bir xil nomli guruhlarni ajratish uchun: {id: ko'rinadigan nom}."""
+    soni = {}
+    for g in guruhlar:
+        soni[g.nom] = soni.get(g.nom, 0) + 1
+    return {g.id: (f"{g.nom} (#{g.id})" if soni[g.nom] > 1 else g.nom) for g in guruhlar}
+
+
+def guruhlar_fayl_yoz(yol, barcha_filiallar, plus_filiallar, guruhlar, eski=None):
     """
-    filiallar_plus: '+' belgili filiallar (tartib bilan)
-    taklif: moslik_taklif natijasi
-    barcha: [(nom, id, turi), ...]
-    eski: {filial: [guruh_nomi, ...]} oldingi tanlovlar (saqlab qolinadi)
+    barcha_filiallar: jadvaldagi barcha filiallar (taklif uchun raqobat)
+    plus_filiallar: '+' belgili filiallar (tartib bilan)
+    guruhlar: [Guruh] — papkadagi guruhlar
+    eski: {filial: [guruh_id, ...]} oldingi tanlovlar (saqlab qolinadi)
+    Qaytaradi: (moslik {filial: [id]}, moslanmagan [Guruh])
     """
     eski = eski or {}
+    nomlar = korinadigan_nomlar(guruhlar)
+    papkada = {g.id for g in guruhlar}
+    taklif = moslik_taklif(barcha_filiallar, [(nomlar[g.id], g.id) for g in guruhlar])
+
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "Moslik"
+    ws.title = MOSLIK_VARAQ
     ws.append(["Filial nomi", "Telegram guruh (ro'yxatdan tanlang)", "Izoh"])
-    for f in filiallar_plus:
-        if f in eski and any(eski[f]):
-            for g in eski[f]:
-                ws.append([f, g, "oldin tanlangan"])
+    moslik = {}
+    # oldin tanlangan guruhlar boshqa filialga taklif qilinmasin
+    band = {gid for f in plus_filiallar for gid in eski.get(f, []) if gid in papkada}
+    for f in plus_filiallar:
+        oldingi = [gid for gid in eski.get(f, []) if gid in papkada]
+        if oldingi:
+            for gid in oldingi:
+                ws.append([f, nomlar[gid], "oldin tanlangan"])
+                moslik.setdefault(f, []).append(gid)
+                band.add(gid)
             continue
-        t = taklif.get(f) or []
+        izoh_old = "oldin tanlangan guruh endi papkada yo'q; " if eski.get(f) else ""
+        t = [x for x in (taklif.get(f) or []) if x[2] not in band]
         if t:
-            izoh = "avtomatik topildi — tekshiring"
+            izoh = izoh_old + "dastur taklif qildi — tekshiring"
             if len(t) > 1:
                 izoh += "; boshqa o'xshashlar: " + ", ".join(x[1] for x in t[1:4])
             ws.append([f, t[0][1], izoh])
+            moslik[f] = [t[0][2]]
+            band.add(t[0][2])
         else:
-            ws.append([f, None, "TOPILMADI — ro'yxatdan tanlang"])
-    ws2 = wb.create_sheet("Barcha guruhlarim")
-    ws2.append(["Guruh nomi", "ID", "Turi"])
-    for nom, gid, turi in barcha:
-        ws2.append([nom, gid, turi])
-    n = max(2, len(barcha) + 1)
-    dv = DataValidation(type="list", formula1=f"'Barcha guruhlarim'!$A$2:$A${n}", allow_blank=True)
+            ws.append([f, None, izoh_old + "TOPILMADI — ro'yxatdan tanlang yoki bo'sh qoldiring"])
+
+    moslanmagan = [g for g in guruhlar if g.id not in band]
+
+    ws2 = wb.create_sheet(PAPKA_VARAQ)
+    ws2.append(["Guruh nomi", "ID", "Turi", "Holati", "Eng o'xshash filial"])
+    for g in sorted(guruhlar, key=lambda x: nomlar[x.id].lower()):
+        r = ws2.max_row + 1
+        f, _ = eng_mos_filial(barcha_filiallar, nomlar[g.id])
+        izoh = f or "-"
+        if f and f not in plus_filiallar:
+            izoh += " (jadvalda '+' yo'q)"
+        ws2.append([nomlar[g.id], g.id, g.turi,
+                    f'=IF(COUNTIF({MOSLIK_VARAQ}!$B:$B,A{r})>0,"moslangan","MOSLANMAGAN")', izoh])
+
+    n = max(2, len(guruhlar) + 1)
+    dv = DataValidation(type="list", formula1=f"'{PAPKA_VARAQ}'!$A$2:$A${n}", allow_blank=True)
     dv.error = "Ro'yxatdagi guruhlardan birini tanlang"
-    dv.showErrorMessage = False
+    dv.errorTitle = "Guruh"
+    dv.showErrorMessage = True
     ws.add_data_validation(dv)
-    dv.add(f"B2:B{max(2, ws.max_row + 20)}")
-    from openpyxl.styles import Font, PatternFill
+    dv.add(f"B2:B{max(2, ws.max_row + 30)}")
+
+    qizil = PatternFill("solid", fgColor="FFC7CE")
+    ws2.conditional_formatting.add(f"D2:D{n}", CellIsRule(operator="equal", formula=['"MOSLANMAGAN"'],
+                                                          fill=qizil, font=Font(color="9C0006", bold=True)))
     for w in (ws, ws2):
         for c in w[1]:
             c.font = Font(bold=True)
             c.fill = PatternFill("solid", fgColor="DDEBF7")
-    ws.column_dimensions["A"].width = 24
-    ws.column_dimensions["B"].width = 45
-    ws.column_dimensions["C"].width = 60
-    ws2.column_dimensions["A"].width = 45
-    ws2.column_dimensions["B"].width = 18
-    ws.freeze_panes = "A2"
+        w.freeze_panes = "A2"
+    for col, kenglik in zip("ABC", (24, 45, 70)):
+        ws.column_dimensions[col].width = kenglik
+    for col, kenglik in zip("ABCDE", (45, 18, 8, 15, 30)):
+        ws2.column_dimensions[col].width = kenglik
     for r in range(2, ws.max_row + 1):
-        if str(ws.cell(r, 3).value or "").startswith("TOPILMADI"):
+        if "TOPILMADI" in str(ws.cell(r, 3).value or ""):
             ws.cell(r, 3).font = Font(color="C00000", bold=True)
-    wb.save(yol)
+    atomik_saqlash(wb, yol)
+    return moslik, moslanmagan
 
 
 def guruhlar_fayl_oqish(yol):
-    """Qaytaradi: ({filial: [guruh_nomi,...]}, {guruh_nomi: id})"""
+    """
+    Qaytaradi: (moslik {filial: [guruh_id, ...]}, nomlar {guruh_id: nom}, xatolar [matn])
+    """
     if not os.path.exists(yol):
-        raise Xato("guruhlar.xlsx topilmadi. Avval 1_guruhlarni_moslash.bat ni ishga tushiring.")
-    wb = openpyxl.load_workbook(yol, data_only=True)
-    ws = wb["Moslik"]
-    moslik = {}
+        raise Xato("guruhlar.xlsx topilmadi. Avval 2_guruhlarni_moslash.bat ni ishga tushiring.")
+    try:
+        wb = openpyxl.load_workbook(yol, data_only=True)
+    except PermissionError:
+        raise Xato("guruhlar.xlsx ochiq turibdi. Uni yoping va qayta ishga tushiring.")
+    if MOSLIK_VARAQ not in wb.sheetnames:
+        raise Xato(f"guruhlar.xlsx da '{MOSLIK_VARAQ}' varag'i yo'q. 2_guruhlarni_moslash.bat ni qayta ishga tushiring.")
+    nom_id, nomlar = {}, {}
+    if PAPKA_VARAQ in wb.sheetnames:
+        ws2 = wb[PAPKA_VARAQ]
+        for r in range(2, ws2.max_row + 1):
+            nom, gid = ws2.cell(r, 1).value, ws2.cell(r, 2).value
+            if bosh_katakmi(nom) or gid is None:
+                continue
+            try:
+                gid = int(gid)
+            except (TypeError, ValueError):
+                continue
+            nom_id.setdefault(str(nom).strip(), gid)
+            nomlar[gid] = str(nom).strip()
+    ws = wb[MOSLIK_VARAQ]
+    moslik, xatolar = {}, []
     for r in range(2, ws.max_row + 1):
         f, g = ws.cell(r, 1).value, ws.cell(r, 2).value
         if bosh_katakmi(f):
             continue
         f = str(f).strip()
         moslik.setdefault(f, [])
-        if not bosh_katakmi(g):
-            moslik[f].append(str(g).strip())
-    idlar = {}
-    if "Barcha guruhlarim" in wb.sheetnames:
-        ws2 = wb["Barcha guruhlarim"]
-        for r in range(2, ws2.max_row + 1):
-            nom, gid = ws2.cell(r, 1).value, ws2.cell(r, 2).value
-            if not bosh_katakmi(nom) and gid is not None:
-                idlar.setdefault(str(nom).strip(), int(gid))
-    return moslik, idlar
+        if bosh_katakmi(g):
+            continue
+        g = str(g).strip()
+        gid = nom_id.get(g)
+        if gid is None and re.fullmatch(r"-?\d+", g):
+            gid = int(g)
+        if gid is None:
+            xatolar.append(f"guruhlar.xlsx: '{f}' uchun yozilgan '{g}' guruhi ro'yxatda yo'q — ro'yxatdan tanlang.")
+            continue
+        if gid not in moslik[f]:
+            moslik[f].append(gid)
+    egasi = {}
+    for f, ids in moslik.items():
+        for gid in ids:
+            egasi.setdefault(gid, []).append(f)
+    for gid, fl in egasi.items():
+        if len(fl) > 1:
+            xatolar.append(f"'{nomlar.get(gid, gid)}' guruhi bir nechta filialga tanlangan: {', '.join(fl)}. "
+                           "Har biriga o'sha guruh soni yoziladi — tekshiring.")
+    return moslik, nomlar, xatolar
 
 
-# ------------------------------------------------------------------- sanash
+# ------------------------------------------------------------------- rasmlar
 
 def rasmmi(xabar):
-    """Xabarda rasm bormi (oddiy rasm yoki fayl ko'rinishidagi rasm; stiker/gif emas)."""
+    """Xabarda rasm bormi (oddiy rasm yoki fayl ko'rinishidagi rasm; stiker/gif/video emas)."""
     if getattr(xabar, "photo", None) is not None:
         return True
     hujjat = getattr(xabar, "document", None)
@@ -454,14 +697,13 @@ def rasmmi(xabar):
     if getattr(xabar, "sticker", None) is not None or getattr(xabar, "gif", None) is not None:
         return False
     mime = getattr(hujjat, "mime_type", "") or ""
-    return mime.startswith("image/") and mime != "image/webp"
+    return mime.startswith("image/") and mime not in ("image/gif",)
 
 
 class Tanigich:
-    """Rasmdagi matnni o'qib, IMKON belgilarini qidiradi."""
+    """Rasmdagi matnni o'qiydi (RapidOCR)."""
 
-    def __init__(self, belgilar):
-        self.belgilar = belgilar
+    def __init__(self):
         try:
             from rapidocr import RapidOCR
         except ImportError:
@@ -473,26 +715,27 @@ class Tanigich:
         except Exception:
             self.ocr = RapidOCR()
 
-    def matn(self, rasm_baytlari):
+    def tahlil(self, rasm_baytlari):
+        """Qaytaradi: {"t": matn, "w": eni, "h": bo'yi} yoki buzilgan rasm uchun {"x": 1}."""
         from PIL import Image
         import numpy as np
-        rasm = Image.open(io.BytesIO(rasm_baytlari)).convert("RGB")
-        r = self.ocr(np.array(rasm)[:, :, ::-1])
-        if r is None or not getattr(r, "txts", None):
-            return ""
-        return " ".join(r.txts)
-
-    def mosmi(self, rasm_baytlari):
         try:
-            return belgi_bormi(self.matn(rasm_baytlari), self.belgilar)
-        except Exception as e:  # buzilgan rasm va h.k.
-            print(f"    (rasmni o'qib bo'lmadi: {e})")
-            return False
+            rasm = Image.open(io.BytesIO(rasm_baytlari))
+            rasm.load()
+            rasm = rasm.convert("RGB")
+        except Exception:
+            return {"x": 1, "t": "", "w": 0, "h": 0}
+        w, h = rasm.size
+        r = self.ocr(np.array(rasm)[:, :, ::-1])
+        txts = getattr(r, "txts", None) or ()
+        return {"t": " ".join(txts)[:3000], "w": w, "h": h}
 
 
 class Kesh:
-    def __init__(self, yol=KESH_FAYL):
-        self.yol = yol
+    """O'qilgan rasmlar natijasi: qayta ishga tushganda rasmlar qayta yuklanmaydi."""
+
+    def __init__(self, yol=None):
+        self.yol = yol = yol or KESH_FAYL
         self.d = {}
         if os.path.exists(yol):
             try:
@@ -503,7 +746,8 @@ class Kesh:
         self.ozgardi = 0
 
     def ol(self, k):
-        return self.d.get(k)
+        v = self.d.get(k)
+        return v if isinstance(v, dict) else None
 
     def qoy(self, k, v):
         self.d[k] = v
@@ -515,60 +759,139 @@ class Kesh:
         if self.ozgardi:
             tmp = self.yol + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.d, f)
+                json.dump(self.d, f, ensure_ascii=False)
             os.replace(tmp, self.yol)
             self.ozgardi = 0
 
 
-async def guruhni_sanash(xabarlar_oqimi, kunlar, rejim, tanigich, kesh, guruh_id, yuklab_ol):
+def xabar_havola(guruh_entity, xabar_id):
+    username = getattr(guruh_entity, "username", None)
+    if username:
+        return f"https://t.me/{username}/{xabar_id}"
+    if type(guruh_entity).__name__ == "Channel":
+        return f"https://t.me/c/{guruh_entity.id}/{xabar_id}"
+    return ""
+
+
+async def guruhni_sanash(xabarlar_oqimi, kunlar, s, tahlil, kesh, guruh_id, yuklab_ol,
+                         yozuvlar=None, parallel=3):
     """
     xabarlar_oqimi: yangi xabardan eskisiga qarab keladigan async iterator
     kunlar: sanash kerak bo'lgan kunlar to'plami (Toshkent sanasi)
-    yuklab_ol: async funksiya(xabar) -> rasm baytlari
-    Qaytaradi: {kun: son}
+    tahlil: async funksiya(baytlar) -> info (OCR natijasi) yoki None (rejim=hammasi bo'lsa ishlatilmaydi)
+    yuklab_ol: async funksiya(xabar) -> rasm baytlari yoki None (yuklanmadi)
+    yozuvlar: ro'yxat berilsa, har bir rasm haqida ma'lumot qo'shiladi (tekshirish uchun)
+    Qaytaradi: (sanalgan {kun: son}, barcha_rasmlar {kun: son}, chala_kunlar set)
     """
     natija = {k: 0 for k in kunlar}
+    hamma = {k: 0 for k in kunlar}
+    chala = set()
     if not kunlar:
-        return natija
+        return natija, hamma, chala
     eng_erta, _ = kun_oraligi(min(kunlar))
-    tekshirildi = 0
-    async for x in xabarlar_oqimi:
-        vaqt = x.date if x.date.tzinfo else x.date.replace(tzinfo=dt.timezone.utc)
-        if vaqt < eng_erta:
-            break
-        kun = toshkent_kuni(vaqt)
-        if kun not in natija or not rasmmi(x):
-            continue
-        if rejim == "hammasi":
-            natija[kun] += 1
-            continue
-        kalit = f"{guruh_id}:{x.id}"
-        mos = kesh.ol(kalit)
-        if mos is None:
-            baytlar = await yuklab_ol(x)
-            mos = bool(baytlar) and tanigich.mosmi(baytlar)
-            kesh.qoy(kalit, 1 if mos else 0)
-            tekshirildi += 1
-            if tekshirildi % 25 == 0:
-                print(f"    ... {tekshirildi} ta rasm o'qildi")
+    semafor = asyncio.Semaphore(parallel)
+    vazifalar = []
+    holat = {"oqildi": 0}
+
+    def qayd(x, kun, info, mos, sabab):
         if mos:
             natija[kun] += 1
-    return natija
+        if yozuvlar is not None:
+            yozuvlar.append({"xabar": x, "kun": kun, "mos": mos, "sabab": sabab, "info": info or {}})
+
+    async def ishlov(x, kun, kalit):
+        async with semafor:
+            baytlar = await yuklab_ol(x)
+            if not baytlar:
+                chala.add(kun)
+                qayd(x, kun, None, False, "yuklanmadi")
+                return
+            try:
+                info = await tahlil(baytlar)
+            except Exception as e:
+                print(f"    (rasmni o'qib bo'lmadi: {e.__class__.__name__})")
+                chala.add(kun)
+                qayd(x, kun, None, False, "o'qilmadi")
+                return
+        kesh.qoy(kalit, info)
+        mos, sabab = rasm_baho(info, s)
+        qayd(x, kun, info, mos, sabab)
+        holat["oqildi"] += 1
+        if holat["oqildi"] % 25 == 0:
+            print(f"    ... {holat['oqildi']} ta yangi rasm o'qildi")
+
+    try:
+        async for x in xabarlar_oqimi:
+            vaqt = x.date if x.date.tzinfo else x.date.replace(tzinfo=dt.timezone.utc)
+            if vaqt < eng_erta:
+                break
+            kun = toshkent_kuni(vaqt)
+            if kun not in natija or not rasmmi(x):
+                continue
+            hamma[kun] += 1
+            if s["rejim"] == "hammasi":
+                qayd(x, kun, None, True, "rejim=hammasi")
+                continue
+            kalit = f"{guruh_id}:{x.id}"
+            info = kesh.ol(kalit)
+            if info is not None:
+                mos, sabab = rasm_baho(info, s)
+                qayd(x, kun, info, mos, sabab)
+            else:
+                vazifalar.append(asyncio.ensure_future(ishlov(x, kun, kalit)))
+        if vazifalar:
+            await asyncio.gather(*vazifalar)
+    except BaseException:
+        for v in vazifalar:
+            v.cancel()
+        raise
+    return natija, hamma, chala
 
 
 # ---------------------------------------------------------------- Telegram
 
-def _kod_qayerga(sent):
+# Dastur faqat o'qishi uchun: o'zgartiradigan so'rovlar umuman yuborilmaydi.
+_TAQIQLANGAN = re.compile(
+    r"^(Send|Delete|Edit|Forward|Read|Report|Join|Leave|Block|Unblock|Set|Save|Update|Toggle|Invite|"
+    r"Import|Add|Create|Install|Mark|Hide|Pin|Unpin|Clear|Accept|Decline|Start|Migrate|Reorder|Upload|"
+    r"Reset|Change|Register|Unregister|Kick|Ban|Approve|Vote|Fave|Discard|Confirm|Bump)")
+
+
+def sorov_ruxsatmi(sorov):
+    """Telegram so'rovi xavfsizmi (faqat o'qish yoki kirish)."""
+    if isinstance(sorov, (list, tuple)):
+        return all(sorov_ruxsatmi(x) for x in sorov)
+    modul = type(sorov).__module__.rsplit(".", 1)[-1]
+    if modul in ("auth", "updates", "help", "upload") and not type(sorov).__name__.startswith("Save"):
+        return True
+    return not _TAQIQLANGAN.match(type(sorov).__name__)
+
+
+def _mijoz_sinfi():
+    from telethon import TelegramClient
+
+    class FaqatOqiydiganMijoz(TelegramClient):
+        async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
+            if not sorov_ruxsatmi(request):
+                raise Xato(f"Xavfsizlik: '{type(request).__name__}' so'rovi to'xtatildi — dastur Telegramda faqat o'qiydi.")
+            return await super().__call__(request, ordered=ordered, flood_sleep_threshold=flood_sleep_threshold)
+
+    return FaqatOqiydiganMijoz
+
+
+def _kod_qayerga(sent_type):
     """Telegram kodni qayerga yuborganini oddiy so'z bilan aytadi."""
-    turi = type(getattr(sent, "type", None)).__name__
+    turi = type(sent_type).__name__
     if turi == "SentCodeTypeApp":
-        return "Kod Telegram ilovangizga yuborildi ('Telegram' nomli rasmiy chatga)."
+        return ("Kod Telegram ILOVASIGA yuborildi (SMS emas!).\n"
+                "  Telefoningiz yoki kompyuteringizdagi Telegramda ko'k belgili 'Telegram' nomli chatni oching —\n"
+                "  kod o'sha yerda bo'ladi.")
     if turi in ("SentCodeTypeSms", "SentCodeTypeFirebaseSms", "SentCodeTypeSmsWord", "SentCodeTypeSmsPhrase"):
         return "Kod SMS orqali telefoningizga yuborildi."
     if turi in ("SentCodeTypeCall", "SentCodeTypeFlashCall", "SentCodeTypeMissedCall"):
-        return "Telegram telefoningizga qo'ng'iroq qiladi, kod o'sha orqali beriladi."
+        return "Telegram telefoningizga qo'ng'iroq qiladi. Kod qo'ng'iroq qilgan raqamning oxirgi raqamlari yoki ovozli xabarda."
     if turi == "SentCodeTypeEmailCode":
-        naqsh = getattr(sent.type, "email_pattern", "") or ""
+        naqsh = getattr(sent_type, "email_pattern", "") or ""
         return f"Kod elektron pochtangizga yuborildi {naqsh}".strip()
     if turi == "SentCodeTypeFragmentSms":
         return "Kod Fragment orqali yuborildi (raqamingiz Fragment'da olingan)."
@@ -577,130 +900,304 @@ def _kod_qayerga(sent):
     return f"Kod yuborildi ({turi})."
 
 
+def _keyingi_usul(next_type):
+    turi = type(next_type).__name__ if next_type is not None else ""
+    if "Sms" in turi:
+        return "SMS"
+    if "Call" in turi:
+        return "qo'ng'iroq"
+    return ""
+
+
+def _rpc_xabar(e):
+    return f"{e.__class__.__name__}: {getattr(e, 'message', '') or e}"
+
+
+def _kutish_daqiqa(e):
+    sek = getattr(e, "seconds", 0) or 0
+    if sek >= 3600:
+        return f"{sek // 3600} soat {sek % 3600 // 60} daqiqa"
+    return f"{max(1, round(sek / 60))} daqiqa"
+
+
 async def _parol_bilan(client):
-    from telethon import errors
+    from telethon import errors, functions
+    print("\nAkkauntingizda ikki bosqichli himoya (bulutli parol) yoqilgan.")
+    try:
+        p = await client(functions.account.GetPasswordRequest())
+        if getattr(p, "hint", None):
+            print(f"Parol eslatmasi: {p.hint}")
+    except Exception:
+        pass
     for _ in range(3):
-        parol = getpass.getpass("Ikki bosqichli parolingiz (yozganda ko'rinmaydi): ")
+        parol = getpass.getpass("Bulutli parolingizni yozing (yozganda ekranda ko'rinmaydi) va Enter bosing: ")
+        if not parol:
+            continue
         try:
             await client.sign_in(password=parol)
             return
         except errors.PasswordHashInvalidError:
             print("Parol noto'g'ri, qayta yozing.")
-    raise Xato("Parol 3 marta noto'g'ri yozildi.")
+        except errors.FloodWaitError as e:
+            raise Xato(f"Telegram ko'p urinish uchun {_kutish_daqiqa(e)} kutishni so'radi. Keyinroq urinib ko'ring.")
+    raise Xato("Parol 3 marta noto'g'ri yozildi. Dasturni qayta ishga tushiring.")
 
 
-async def _qr_bilan_kirish(client):
-    from telethon import errors
+def _qr_html(url=None, xabar=None):
+    if url is not None:
+        import qrcode
+        q = qrcode.QRCode(border=3, box_size=10)
+        q.add_data(url)
+        q.make(fit=True)
+        buf = io.BytesIO()
+        q.make_image().save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        ichi = (f'<img src="data:image/png;base64,{b64}" width="360" height="360" alt="QR">'
+                "<p>Telefoningizda: <b>Telegram → Sozlamalar (Настройки) → Qurilmalar (Устройства) → "
+                "Kompyuterni ulash (Подключить устройство)</b> ni bosing va kamerani shu kodga tuting.</p>"
+                "<p style='color:#777'>Kod har ~30 soniyada o'zi yangilanadi, sahifa ham o'zi yangilanadi.</p>")
+        yangilash = '<meta http-equiv="refresh" content="2">'
+    else:
+        ichi = f"<h3>{xabar}</h3><p>Bu oynani yopishingiz mumkin.</p>"
+        yangilash = ""
+    return ("<!DOCTYPE html><html><head><meta charset='utf-8'>" + yangilash +
+            "<title>Telegramga kirish</title></head>"
+            "<body style='font-family:Segoe UI,Arial,sans-serif;text-align:center;margin-top:30px'>"
+            "<h2>Targibot: Telegramga QR kod bilan kirish</h2>" + ichi + "</body></html>")
+
+
+def _html_yoz(matn):
+    tmp = QR_HTML + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(matn)
+    os.replace(tmp, QR_HTML)
+
+
+def _brauzerda_och(yol):
+    try:
+        if hasattr(os, "startfile"):
+            os.startfile(yol)
+        else:
+            import webbrowser
+            webbrowser.open("file://" + yol)
+    except Exception:
+        pass
+
+
+def _qr_konsolga(url):
     try:
         import qrcode
+        q = qrcode.QRCode(border=2)
+        q.add_data(url)
+        q.make(fit=True)
+        q.print_ascii(invert=True)
+    except Exception:
+        pass
+
+
+async def _qr_bilan_kirish(client, jami_soniya=300):
+    """
+    QR kod bilan kirish. Token o'zi ~30 soniyada eskiradi, shuning uchun muddati tugashidan oldin
+    yangilaymiz. Telefon skanerlagach Telegram UpdateLoginToken yuboradi; u kelmay qolsa ham
+    keyingi yangilashda ExportLoginToken "kirildi" deb javob beradi — ikki yo'l bilan tekshiriladi.
+    """
+    from telethon import errors, events, functions, types
+    try:
+        import qrcode  # noqa: F401
     except ImportError:
         raise Xato("QR kod uchun 'qrcode' kutubxonasi yo'q. 0_ornatish.bat ni qayta ishga tushiring.")
-    rasm_yol = os.path.join(PAPKA, "qr_kod.png")
-    qr = await client.qr_login()
+
+    signal = asyncio.Event()
+
+    async def ushlagich(_update):
+        signal.set()
+
+    client.add_event_handler(ushlagich, events.Raw(types.UpdateLoginToken))
+    sorov = functions.auth.ExportLoginTokenRequest(client.api_id, client.api_hash, [])
+    oxiri = asyncio.get_running_loop().time() + jami_soniya
+    birinchi = True
+    print("\nQR kod brauzerda ochiladi (qr_kod.html). Ochilmasa, papkadagi qr_kod.html faylini oching.")
     try:
-        for urinish in range(6):
-            q = qrcode.QRCode(border=2)
-            q.add_data(qr.url)
-            q.make(fit=True)
+        while True:
             try:
-                q.make_image().save(rasm_yol)
-                if hasattr(os, "startfile"):
-                    os.startfile(rasm_yol)
-            except Exception:
-                pass
-            print()
-            try:
-                q.print_ascii(invert=True)
-            except Exception:
-                pass
-            print("QR kodni telefoningizdagi Telegram bilan skanerlang:")
-            print("  Telegram > Sozlamalar (Настройки) > Qurilmalar (Устройства) >")
-            print("  'Kompyuterni ulash' (Подключить устройство) tugmasini bosing va QR kodga tuting.")
-            print(f"QR kod rasm bo'lib ham ochildi: {rasm_yol}")
-            print("Kutilyapti...")
-            try:
-                await qr.wait(timeout=55)
-                break
-            except asyncio.TimeoutError:
-                print("QR kod eskirdi, yangisi chiqarilmoqda...")
-                await qr.recreate()
+                javob = await client(sorov)
+                if isinstance(javob, types.auth.LoginTokenMigrateTo):
+                    await client._switch_dc(javob.dc_id)
+                    javob = await client(functions.auth.ImportLoginTokenRequest(javob.token))
             except errors.SessionPasswordNeededError:
+                _html_yoz(_qr_html(xabar="QR kod qabul qilindi. Endi dastur oynasida bulutli parolni yozing."))
                 await _parol_bilan(client)
-                break
-        else:
-            raise Xato("QR kod skanerlanmadi. Dasturni qayta ishga tushiring.")
+                return
+            except (errors.ApiIdInvalidError, errors.ApiIdPublishedFloodError):
+                raise Xato("sozlamalar.ini dagi api_id yoki api_hash noto'g'ri. my.telegram.org dan qayta ko'chiring.")
+            except errors.FloodWaitError as e:
+                raise Xato(f"Telegram ko'p urinish uchun {_kutish_daqiqa(e)} kutishni so'radi. Keyinroq urinib ko'ring.")
+            except errors.AuthTokenExpiredError:
+                print("QR kod eskirib qolgan ekan, yangisi chiqarilmoqda...")
+                continue
+            except errors.RPCError as e:
+                raise Xato(f"QR kod bilan kirishda Telegram xatosi: {_rpc_xabar(e)}")
+
+            if isinstance(javob, types.auth.LoginTokenSuccess):
+                user = javob.authorization.user
+                await client._on_login(user)
+                _html_yoz(_qr_html(xabar="✅ Kirildi!"))
+                return
+            if not isinstance(javob, types.auth.LoginToken):
+                raise Xato(f"QR kod bilan kirishda kutilmagan javob: {type(javob).__name__}")
+
+            qoldi = oxiri - asyncio.get_running_loop().time()
+            if qoldi <= 0:
+                _html_yoz(_qr_html(xabar="Vaqt tugadi. Dasturni qayta ishga tushiring."))
+                raise Xato("QR kod 5 daqiqa ichida skanerlanmadi. Dasturni qayta ishga tushiring.")
+            url = "tg://login?token=" + base64.urlsafe_b64encode(javob.token).decode().rstrip("=")
+            _html_yoz(_qr_html(url=url))
+            if birinchi:
+                _brauzerda_och(QR_HTML)
+                print("Agar QR kod brauzerda ko'rinmasa, mana shu yerdan ham skanerlasa bo'ladi:")
+                _qr_konsolga(url)
+                print("Telefoningizda: Telegram > Sozlamalar (Настройки) > Qurilmalar (Устройства) >")
+                print("  'Kompyuterni ulash' (Подключить устройство) ni bosing va QR kodga tuting.")
+                print("Kutilyapti (5 daqiqagacha)...")
+                birinchi = False
+            muddat = javob.expires
+            if muddat.tzinfo is None:
+                muddat = muddat.replace(tzinfo=dt.timezone.utc)
+            kutish = (muddat - dt.datetime.now(dt.timezone.utc)).total_seconds() - 3
+            kutish = max(3.0, min(kutish, 30.0, qoldi))
+            signal.clear()
+            try:
+                await asyncio.wait_for(signal.wait(), timeout=kutish)
+            except asyncio.TimeoutError:
+                pass  # keyingi aylanishda yangi QR kod yoki "kirildi" javobi olinadi
     finally:
-        try:
-            os.remove(rasm_yol)
-        except OSError:
-            pass
+        client.remove_event_handler(ushlagich)
+
+
+def telefon_normal(matn):
+    raqam = re.sub(r"\D", "", matn or "")
+    if len(raqam) == 9:  # 90 123 45 67 -> +998 90 123 45 67
+        raqam = "998" + raqam
+    return "+" + raqam if raqam else ""
 
 
 async def _kod_bilan_kirish(client):
-    from telethon import errors
-    telefon = input("Telegram telefon raqamingiz (+998...): ").strip().replace(" ", "")
+    from telethon import errors, functions
+    telefon = telefon_normal(input("Telegram telefon raqamingiz (+998901234567): "))
+    if len(telefon) < 8:
+        raise Xato("Telefon raqami noto'g'ri. +998901234567 ko'rinishida yozing.")
     try:
         sent = await client.send_code_request(telefon)
     except errors.FloodWaitError as e:
-        daqiqa = max(1, round(e.seconds / 60))
-        raise Xato(f"Telegram ko'p urinish bo'lgani uchun kod yuborishni {daqiqa} daqiqaga to'xtatdi.\n"
+        raise Xato(f"Telegram ko'p urinish bo'lgani uchun kod yuborishni {_kutish_daqiqa(e)}ga to'xtatdi.\n"
                    "Hozir QR kod bilan kiring (dasturni qayta ishga tushirib, 1 ni tanlang).")
     except errors.PhoneNumberInvalidError:
         raise Xato("Telefon raqami noto'g'ri. +998901234567 ko'rinishida yozing.")
     except errors.PhoneNumberBannedError:
         raise Xato("Telegram bu raqamni bloklagan.")
-    except errors.ApiIdInvalidError:
+    except (errors.ApiIdInvalidError, errors.ApiIdPublishedFloodError):
         raise Xato("sozlamalar.ini dagi api_id yoki api_hash noto'g'ri. my.telegram.org dan qayta ko'chiring.")
     except errors.RPCError as e:
-        raise Xato(f"Telegram kod yubormadi: {e.__class__.__name__}. QR kod bilan kirib ko'ring.")
-    print(_kod_qayerga(sent))
-    for _ in range(3):
-        kod = input("Kodni kiriting (kelmasa, shunchaki Enter bosing — QR kodga o'tamiz): ").strip().replace(" ", "")
+        raise Xato(f"Telegram kod yubormadi ({_rpc_xabar(e)}). QR kod bilan kirib ko'ring.")
+
+    def tushuntir(sent):
+        print()
+        print(_kod_qayerga(sent.type))
+        keyingi = _keyingi_usul(getattr(sent, "next_type", None))
+        if keyingi:
+            print(f"  Kod kelmasa, 'q' yozib Enter bosing — {keyingi} orqali qayta yuboriladi.")
+
+    tushuntir(sent)
+    urinish = 0
+    while urinish < 5:
+        kod = input("Kodni yozing (kelmasa: 'q' — qayta yuborish, bo'sh Enter — QR kod bilan kirish): ").strip()
         if not kod:
+            print("QR kod bilan kirishga o'tamiz.")
             await _qr_bilan_kirish(client)
             return
+        if kod.lower() in ("q", "к", "qayta"):
+            try:
+                sent = await client(functions.auth.ResendCodeRequest(telefon, sent.phone_code_hash))
+                tushuntir(sent)
+            except errors.SendCodeUnavailableError:
+                print("Telegram boshqa usul bilan kod yubora olmaydi. Bo'sh Enter bosib QR kod bilan kiring.")
+            except errors.FloodWaitError as e:
+                print(f"Telegram {_kutish_daqiqa(e)} kutishni so'radi. Bo'sh Enter bosib QR kod bilan kiring.")
+            except errors.RPCError as e:
+                print(f"Qayta yuborib bo'lmadi ({_rpc_xabar(e)}). Bo'sh Enter bosib QR kod bilan kiring.")
+            continue
+        kod = re.sub(r"\D", "", kod)
+        urinish += 1
         try:
             await client.sign_in(telefon, kod, phone_code_hash=sent.phone_code_hash)
             return
         except errors.PhoneCodeInvalidError:
             print("Kod noto'g'ri, qayta yozing.")
+        except errors.PhoneCodeEmptyError:
+            print("Kod bo'sh. Raqamlarni yozing.")
         except errors.PhoneCodeExpiredError:
-            raise Xato("Kod eskirdi. Dasturni qayta ishga tushiring yoki QR kod bilan kiring.")
+            print("Kod eskirdi. 'q' yozib yangisini so'rang yoki bo'sh Enter bosib QR kod bilan kiring.")
         except errors.SessionPasswordNeededError:
             await _parol_bilan(client)
             return
+        except errors.PhoneNumberUnoccupiedError:
+            raise Xato("Bu raqamda Telegram akkaunt yo'q. Raqamni tekshiring.")
         except errors.FloodWaitError as e:
-            raise Xato(f"Telegram ko'p urinish uchun {max(1, round(e.seconds / 60))} daqiqaga to'xtatdi. Keyinroq urinib ko'ring.")
-    raise Xato("Kod 3 marta noto'g'ri yozildi.")
+            raise Xato(f"Telegram ko'p urinish uchun {_kutish_daqiqa(e)} kutishni so'radi. Keyinroq yoki QR kod bilan kiring.")
+        except errors.RPCError as e:
+            raise Xato(f"Kirishda Telegram xatosi: {_rpc_xabar(e)}. QR kod bilan kirib ko'ring.")
+    raise Xato("Kod 5 marta noto'g'ri yozildi. Dasturni qayta ishga tushiring.")
 
 
 async def telegram_ulanish(s):
     try:
-        from telethon import TelegramClient, errors
+        from telethon import errors
     except ImportError:
         raise Xato("telethon o'rnatilmagan. Avval 0_ornatish.bat ni ishga tushiring.")
-    if not s["api_id"] or not s["api_hash"] or not s["api_id"].isdigit():
-        raise Xato("sozlamalar.ini da api_id va api_hash yozilmagan (qo'llanmadagi 2-qadamga qarang).")
-    client = TelegramClient(SESSIYA, int(s["api_id"]), s["api_hash"])
+    if not s["api_id"] or not s["api_hash"]:
+        raise Xato("sozlamalar.ini da api_id va api_hash yozilmagan (QOLLANMA.txt, 3-qadam).")
+    if not s["api_id"].isdigit():
+        raise Xato("sozlamalar.ini dagi api_id faqat raqamlardan iborat bo'lishi kerak (masalan 1234567).")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", s["api_hash"]):
+        raise Xato("sozlamalar.ini dagi api_hash noto'g'ri ko'rinadi: u 32 ta harf-raqamdan iborat bo'ladi.\n"
+                   "my.telegram.org dan bo'sh joysiz qayta ko'chiring.")
+    Mijoz = _mijoz_sinfi()
+    try:
+        client = Mijoz(SESSIYA, int(s["api_id"]), s["api_hash"],
+                       device_model="Targibot sanash (kompyuter)", system_version="Windows",
+                       app_version="2.0", connection_retries=3, retry_delay=2, timeout=20)
+    except Exception as e:
+        if "locked" in str(e).lower():
+            raise Xato("Dastur boshqa oynada ham ochiq turibdi. Boshqa oynalarni yopib, qayta urinib ko'ring.")
+        raise
     client.flood_sleep_threshold = 0  # kirishda kutish bo'lsa, jim turmasdan darhol aytamiz
     print("Telegramga ulanilmoqda...")
     try:
         await client.connect()
     except Exception as e:
-        raise Xato(f"Telegramga ulanib bo'lmadi ({e.__class__.__name__}). Internetni tekshiring.")
+        raise Xato(f"Telegramga ulanib bo'lmadi ({e.__class__.__name__}). Internetni tekshiring.\n"
+                   "VPN yoki proxy yoqilgan bo'lsa, o'chirib/yoqib ko'ring.")
     try:
-        if not await client.is_user_authorized():
+        try:
+            avtorizatsiya = await client.is_user_authorized()
+        except errors.AuthKeyDuplicatedError:
+            raise Xato("Sessiya fayli buzilgan (boshqa joyda ham ishlatilgan). Papkadagi sessiya.session faylini\n"
+                       "o'chirib, dasturni qayta ishga tushiring va qaytadan kiring.")
+        if not avtorizatsiya:
             print()
             print("Telegramga kirish kerak (faqat birinchi marta).")
-            print("  1 - QR kod bilan (telefondagi Telegram bilan skanerlaysiz) — tavsiya etiladi")
+            print("  1 - QR kod bilan (telefondagi Telegram bilan skanerlaysiz) — TAVSIYA ETILADI")
             print("  2 - telefon raqam va kod bilan")
             tanlov = input("1 yoki 2 ni yozib, Enter bosing: ").strip()
             if tanlov == "2":
                 await _kod_bilan_kirish(client)
             else:
                 await _qr_bilan_kirish(client)
+            if not await client.is_user_authorized():
+                raise Xato("Telegramga kirish yakunlanmadi. Dasturni qayta ishga tushiring.")
             men = await client.get_me()
-            print(f"Kirildi: {getattr(men, 'first_name', '') or ''} ({getattr(men, 'phone', '') or ''})")
+            print(f"\nKirildi: {getattr(men, 'first_name', '') or ''} {getattr(men, 'last_name', '') or ''}".rstrip())
+            print("Keyingi safar dastur o'zi kiradi (sessiya.session fayli orqali).")
     except BaseException:
         await client.disconnect()
         raise
@@ -708,63 +1205,200 @@ async def telegram_ulanish(s):
     return client
 
 
-async def barcha_guruhlar(client):
-    natija = []
-    async for d in client.iter_dialogs():
-        if d.is_group or d.is_channel:
-            turi = "guruh" if d.is_group else "kanal"
-            natija.append((d.name or "(nomsiz)", d.id, turi, d.entity))
-    # Bir xil nomli guruhlarni ajratish
-    soni = {}
-    for n, *_ in natija:
-        soni[n] = soni.get(n, 0) + 1
-    return [((f"{n} #{gid}" if soni[n] > 1 else n), gid, t, e) for n, gid, t, e in natija]
+def _sarlavha_matni(title):
+    if title is None:
+        return ""
+    return getattr(title, "text", title) if not isinstance(title, str) else title
+
+
+async def papkalar_royxati(client):
+    from telethon import functions, types
+    javob = await client(functions.messages.GetDialogFiltersRequest())
+    filtrlar = getattr(javob, "filters", javob)
+    return [f for f in filtrlar if isinstance(f, (types.DialogFilter, types.DialogFilterChatlist))]
+
+
+def papka_top(papkalar, nom):
+    """Papkani nomidan topadi (katta-kichik harf, apostrof, emoji, kirill/lotin farqi hisobga olinmaydi)."""
+    kerak = normal_nom(nom)
+    for f in papkalar:
+        if _sarlavha_matni(f.title).strip().casefold() == nom.strip().casefold():
+            return f
+    for f in papkalar:
+        if kerak and normal_nom(_sarlavha_matni(f.title)) == kerak:
+            return f
+    return None
+
+
+def _guruh_turi(entity):
+    nom = type(entity).__name__
+    if nom in ("Chat", "ChatForbidden"):
+        return "guruh"
+    if nom in ("Channel", "ChannelForbidden"):
+        return "guruh" if getattr(entity, "megagroup", False) or getattr(entity, "gigagroup", False) else "kanal"
+    return None
+
+
+async def papka_guruhlari(client, papka_nomi):
+    """
+    "Targ'ibot" papkasidagi guruhlar: [Guruh]. Papka topilmasa yoki bo'sh bo'lsa — Xato.
+    """
+    from telethon import utils
+    papkalar = await papkalar_royxati(client)
+    f = papka_top(papkalar, papka_nomi)
+    if f is None:
+        bor = [_sarlavha_matni(p.title) for p in papkalar]
+        royxat = ", ".join(f"'{b}'" for b in bor) if bor else "(birorta ham papka yo'q)"
+        raise Xato(f"Telegramda '{papka_nomi}' nomli papka (chat folder) topilmadi.\n"
+                   f"Sizdagi papkalar: {royxat}\n"
+                   "Telegramda shu nomli papka oching (Sozlamalar > Chat papkalari) yoki sozlamalar.ini dagi\n"
+                   "'papka =' qatoriga papkangiz nomini aynan yozing.")
+    chiqarilgan = {utils.get_peer_id(p) for p in getattr(f, "exclude_peers", []) or []}
+    peerlar = list(f.pinned_peers or []) + list(f.include_peers or [])
+    natija, korilgan, tashlandi = [], set(), []
+
+    async def qosh(entity):
+        turi = _guruh_turi(entity)
+        if turi is None:
+            tashlandi.append(utils.get_display_name(entity) or str(getattr(entity, "id", "?")))
+            return
+        migrated = getattr(entity, "migrated_to", None)
+        if migrated is not None:  # oddiy guruh supergruppaga aylangan
+            try:
+                entity = await client.get_entity(migrated)
+                turi = _guruh_turi(entity) or turi
+            except Exception:
+                pass
+        pid = utils.get_peer_id(entity)
+        if pid in korilgan or pid in chiqarilgan:
+            return
+        korilgan.add(pid)
+        natija.append(Guruh(pid, (getattr(entity, "title", None) or "(nomsiz)").strip(), turi, entity))
+
+    for p in peerlar:
+        try:
+            entity = await client.get_entity(p)
+        except Exception as e:
+            tashlandi.append(f"(ochib bo'lmadi: {e.__class__.__name__})")
+            continue
+        await qosh(entity)
+
+    # Papka "Barcha guruhlar"/"Barcha kanallar" turkumi bilan tuzilgan bo'lsa
+    if getattr(f, "groups", False) or getattr(f, "broadcasts", False):
+        async for d in client.iter_dialogs(archived=None if not getattr(f, "exclude_archived", False) else False):
+            if getattr(f, "exclude_archived", False) and getattr(d, "archived", False):
+                continue
+            if (getattr(f, "groups", False) and d.is_group) or \
+               (getattr(f, "broadcasts", False) and d.is_channel and not d.is_group):
+                await qosh(d.entity)
+
+    if not natija:
+        qoshimcha = f"\n(Papkada guruh bo'lmagan chatlar bor: {', '.join(tashlandi[:5])})" if tashlandi else ""
+        raise Xato(f"'{_sarlavha_matni(f.title)}' papkasi bo'sh — unda birorta ham guruh yo'q.\n"
+                   "Telegramda kerakli guruhlarni shu papkaga qo'shing va qayta ishga tushiring." + qoshimcha)
+    return natija, tashlandi
+
+
+# ------------------------------------------------------------------ buyruqlar
+
+async def buyruq_kirish(s):
+    client = await telegram_ulanish(s)
+    try:
+        men = await client.get_me()
+        print(f"\nTelegramga kirilgan: {getattr(men, 'first_name', '') or ''} (+{getattr(men, 'phone', '') or ''})")
+        papkalar = await papkalar_royxati(client)
+        print("Telegramdagi papkalaringiz: " + (", ".join(f"'{_sarlavha_matni(p.title)}'" for p in papkalar) or "(yo'q)"))
+        guruhlar, tashlandi = await papka_guruhlari(client, s["papka"])
+    finally:
+        await client.disconnect()
+    print(f"\n'{s['papka']}' papkasida {len(guruhlar)} ta guruh bor:")
+    for g in sorted(guruhlar, key=lambda x: x.nom.lower()):
+        print(f"  - {g.nom}" + (" (kanal)" if g.turi == "kanal" else ""))
+    if tashlandi:
+        print(f"Guruh bo'lmagani uchun hisobga olinmaydi: {', '.join(tashlandi)}")
+    print("\nHammasi joyida. Endi 2_guruhlarni_moslash.bat ni ishga tushiring.")
 
 
 async def buyruq_guruhlar(s):
     jadval = Jadval(s["excel"], s["varaq"])
     filiallar = [f for _, f, _ in jadval.qatorlar]
     plus = [f for _, f, b in jadval.qatorlar if b]
-    client = await telegram_ulanish(s)
-    try:
-        print("Guruhlaringiz ro'yxati olinmoqda...")
-        gr = await barcha_guruhlar(client)
-    finally:
-        await client.disconnect()
-    print(f"{len(gr)} ta guruh/kanal topildi.")
-    taklif = moslik_taklif(filiallar, [(n, gid) for n, gid, _, _ in gr])
+    if not plus:
+        raise Xato("Jadvalda 'Targ'ibot guruhlari' ustunida '+' qo'yilgan birorta filial yo'q.")
     eski = None
     if os.path.exists(GURUHLAR_FAYL):
+        if excel_ochiqmi(GURUHLAR_FAYL):
+            raise Xato("guruhlar.xlsx ochiq turibdi. Uni yoping va qayta ishga tushiring.")
         try:
-            eski, _ = guruhlar_fayl_oqish(GURUHLAR_FAYL)
+            eski, _, _ = guruhlar_fayl_oqish(GURUHLAR_FAYL)
+        except Xato:
+            raise
         except Exception:
             eski = None
+    client = await telegram_ulanish(s)
     try:
-        guruhlar_fayl_yoz(GURUHLAR_FAYL, plus, taklif, sorted([(n, gid, t) for n, gid, t, _ in gr], key=lambda x: x[0].lower()), eski)
-    except PermissionError:
-        raise Xato("guruhlar.xlsx ochiq turibdi. Uni yoping va qayta ishga tushiring.")
-    topilmadi = [f for f in plus if not (eski and eski.get(f)) and not taklif.get(f)]
+        print(f"'{s['papka']}' papkasidagi guruhlar olinmoqda...")
+        guruhlar, tashlandi = await papka_guruhlari(client, s["papka"])
+    finally:
+        await client.disconnect()
+    print(f"Papkada {len(guruhlar)} ta guruh topildi. Jadvalda '+' belgili {len(plus)} ta filial bor.")
+    moslik, moslanmagan = guruhlar_fayl_yoz(GURUHLAR_FAYL, filiallar, plus, guruhlar, eski)
+    topilmadi = [f for f in plus if not moslik.get(f)]
+    nomlar = korinadigan_nomlar(guruhlar)
     print()
     print("Tayyor: guruhlar.xlsx yaratildi.")
-    print("Uni oching va har bir filial yonidagi guruh to'g'riligini tekshiring.")
+    print(f"  {len(plus) - len(topilmadi)} ta filialga guruh topildi.")
     if topilmadi:
-        print(f"{len(topilmadi)} ta filialga guruh topilmadi: " + ", ".join(topilmadi))
-        print("Ularni B ustunida ro'yxatdan tanlang (katakni bosing, o'ng tomonda strelka chiqadi).")
+        print(f"  {len(topilmadi)} ta filialga guruh TOPILMADI: " + ", ".join(topilmadi))
+    if moslanmagan:
+        print(f"  Papkada bor, lekin hech bir filialga moslanmagan {len(moslanmagan)} ta guruh:")
+        for g in moslanmagan:
+            print(f"    - {nomlar[g.id]}")
+    if tashlandi:
+        print(f"  Papkadagi guruh bo'lmagan chatlar (hisobga olinmaydi): {', '.join(tashlandi)}")
+    print()
+    print("guruhlar.xlsx ni oching va har bir filial yonidagi guruhni tekshiring.")
+    print("Noto'g'ri bo'lsa, B katakni bosing — o'ng tomonda strelka chiqadi, ro'yxatdan to'g'risini tanlang.")
+    print(f"'{PAPKA_VARAQ}' varag'ida qaysi guruh hech kimga moslanmagani qizil bilan ko'rinadi.")
 
 
-async def sanab_chiqish(s, kataklar, moslik, idlar, filial_tayyor=None):
-    """kataklar: [(qator, filial, kun)] -> {(qator, kun): son}, ogohlantirishlar
-    filial_tayyor: har bir filial sanalgach chaqiriladi ({(qator, kun): son}) — natija darhol saqlanadi."""
-    client = await telegram_ulanish(s)
-    tanigich = Tanigich(s["belgilar"]) if s["rejim"] == "imkon" else None
+def _moslikni_tekshir(moslik, nomlar, xatolar, guruhlar, jadval):
+    """Sanashdan oldin: tanlangan guruhlar papkada bormi, moslanmagan guruhlar."""
+    papka_id = {g.id: g for g in guruhlar}
+    ogoh = list(xatolar)
+    yaroqli = {}
+    jadval_filiallar = {f for _, f, _ in jadval.qatorlar}
+    for f, ids in moslik.items():
+        if f not in jadval_filiallar:
+            ogoh.append(f"guruhlar.xlsx dagi '{f}' filiali jadvalda topilmadi (nomi o'zgarganmi?).")
+            continue
+        yoq = [gid for gid in ids if gid not in papka_id]
+        if yoq:
+            ogoh.append(f"{f}: tanlangan '{', '.join(str(nomlar.get(g, g)) for g in yoq)}' guruhi "
+                        f"papkada yo'q — bu filial sanalmadi. Guruhni papkaga qo'shing yoki guruhlar.xlsx ni tuzating.")
+            continue
+        if ids:
+            yaroqli[f] = ids
+    ishlatilgan = {gid for ids in moslik.values() for gid in ids}
+    moslanmagan = [g for g in guruhlar if g.id not in ishlatilgan]
+    return yaroqli, moslanmagan, ogoh, papka_id
+
+
+async def sanab_chiqish(client, s, kataklar, moslik, papka_id, filial_tayyor=None, yozuvlar=None):
+    """
+    kataklar: [(qator, filial, kun)]
+    Qaytaradi: natija {(qator, kun): son}, hamma {(qator, kun): barcha rasmlar}, ogohlantirishlar
+    """
+    tanigich = Tanigich() if s["rejim"] == "imkon" else None
+    ocr_ishchi = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    loop = asyncio.get_running_loop()
     kesh = Kesh()
-    ogoh = []
-    natija = {}
+    ogoh, natija, hamma_natija = [], {}, {}
+
+    async def tahlil(baytlar):
+        return await loop.run_in_executor(ocr_ishchi, tanigich.tahlil, baytlar)
+
     try:
-        print("Guruhlaringiz ro'yxati olinmoqda...")
-        gr = await barcha_guruhlar(client)
-        id_entity = {gid: e for _, gid, _, e in gr}
-        nom_id = {n: gid for n, gid, _, _ in gr}
         filial_kunlar = {}
         for qator, filial, kun in kataklar:
             filial_kunlar.setdefault((qator, filial), set()).add(kun)
@@ -772,94 +1406,142 @@ async def sanab_chiqish(s, kataklar, moslik, idlar, filial_tayyor=None):
         for i, ((qator, filial), kunlar) in enumerate(filial_kunlar.items(), 1):
             print(f"[{i}/{jami}] {filial}: {len(kunlar)} kun")
             yigindi = {k: 0 for k in kunlar}
-            ok = True
-            for gnom in moslik[filial]:
-                gid = idlar.get(gnom) or nom_id.get(gnom)
-                ent = id_entity.get(gid)
-                if ent is None:
-                    ogoh.append(f"{filial}: '{gnom}' guruhi Telegramda topilmadi — bu filial yozilmadi.")
-                    ok = False
-                    break
+            barcha = {k: 0 for k in kunlar}
+            chala_hammasi = set()
+            for gid in moslik[filial]:
+                g = papka_id[gid]
                 oxiri = kun_oraligi(max(kunlar))[1]
 
-                async def yuklab_ol(x):
-                    try:
-                        return await client.download_media(x, file=bytes)
-                    except Exception as e:
-                        print(f"    (rasm yuklanmadi: {e})")
-                        return None
+                async def yuklab_ol(x, ent=g.entity):
+                    for urinish in range(2):
+                        try:
+                            return await client.download_media(x, file=bytes)
+                        except Exception as e:
+                            if urinish == 0 and "FileReference" in type(e).__name__:
+                                try:
+                                    x = await client.get_messages(ent, ids=x.id) or x
+                                    continue
+                                except Exception:
+                                    pass
+                            print(f"    (rasm yuklanmadi: {e.__class__.__name__})")
+                            return None
 
-                son = await guruhni_sanash(client.iter_messages(ent, offset_date=oxiri), kunlar,
-                                           s["rejim"], tanigich, kesh, gid, yuklab_ol)
-                for k, v in son.items():
-                    yigindi[k] += v
+                yoz_g = [] if yozuvlar is not None else None
+                son, hamma, chala = await guruhni_sanash(
+                    client.iter_messages(g.entity, offset_date=oxiri), kunlar, s, tahlil, kesh, gid,
+                    yuklab_ol, yoz_g)
+                if yoz_g is not None:
+                    for y in yoz_g:
+                        y["filial"], y["guruh"] = filial, g
+                    yozuvlar.extend(yoz_g)
+                for k in kunlar:
+                    yigindi[k] += son[k]
+                    barcha[k] += hamma[k]
+                chala_hammasi |= chala
                 kesh.saqla()
-            if ok:
-                qism = {(qator, k): v for k, v in yigindi.items()}
-                natija.update(qism)
-                if filial_tayyor:
-                    filial_tayyor(qism)
-                print("    " + ", ".join(f"{k.day}-dek: {v}" for k, v in sorted(yigindi.items())))
+            for k in sorted(chala_hammasi):
+                ogoh.append(f"{filial}, {sana_matn(k)}: ba'zi rasmlar yuklanmadi — bu kun yozilmadi, keyingi safar qayta sanaladi.")
+            qism = {(qator, k): v for k, v in yigindi.items() if k not in chala_hammasi}
+            natija.update(qism)
+            hamma_natija.update({(qator, k): v for k, v in barcha.items()})
+            if filial_tayyor and qism:
+                filial_tayyor(filial, qism)
+            print("    " + ", ".join(f"{k.day:02d}.{k.month:02d}: {v}" for k, v in sorted(yigindi.items())))
     finally:
         kesh.saqla()
-        await client.disconnect()
-    return natija, ogoh
+        ocr_ishchi.shutdown(wait=False)
+    return natija, hamma_natija, ogoh
 
 
 async def buyruq_sanash(s, bugun=None):
+    if not os.path.exists(s["excel"]):
+        raise Xato(f"Excel fayl topilmadi: {s['excel']}")
+    if excel_ochiqmi(s["excel"]):
+        raise Xato("Targibot.xlsx Excelda ochiq turibdi. Uni yoping va dasturni qayta ishga tushiring.")
     jadval = Jadval(s["excel"], s["varaq"])
-    moslik, idlar = guruhlar_fayl_oqish(GURUHLAR_FAYL)
+    zaxira = jadval.zaxira()
+    print(f"Jadval zaxirasi saqlandi: zaxira\\{os.path.basename(zaxira)}")
+    moslik, nomlar, xatolar = guruhlar_fayl_oqish(GURUHLAR_FAYL)
+    yozilganlar = Yozilganlar()
     tugash = oxirgi_kun(s, bugun)
-    kunlar = [s["boshlanish"] + dt.timedelta(days=i) for i in range((s["tugash"] - s["boshlanish"]).days + 1)]
-    qoshildi = jadval.sanalarni_qosh(kunlar)
-    kataklar, guruhsiz = kerakli_kataklar(jadval, s, moslik, bugun=bugun)
-    if not kataklar:
-        if qoshildi:
-            jadval.saqlash()
-        print(f"Sanash kerak bo'lgan bo'sh katak yo'q ({tugash.strftime('%d.%m.%Y')} gacha hammasi to'ldirilgan).")
-        return
-    print(f"{tugash.strftime('%d.%m.%Y')} gacha {len(kataklar)} ta katak sanaladi. Rejim: {s['rejim']}.")
-    jadval.saqlash()  # sana ustunlari qo'shilgan bo'lsa ham, Excel yopiqligini ham tekshiradi
-
-    def filial_tayyor(qism):
-        for (qator, kun), son in qism.items():
-            jadval.yoz(qator, kun, son)
+    qoshildi = jadval.sanalarni_qosh(kunlar_oraligi(s["boshlanish"], s["tugash"]))
+    if qoshildi:
         jadval.saqlash()
+        print(f"Jadvalga {len(qoshildi)} ta yangi sana ustuni qo'shildi "
+              f"({sana_matn(min(qoshildi))} - {sana_matn(max(qoshildi))}).")
 
-    natija, ogoh = await sanab_chiqish(s, kataklar, moslik, idlar, filial_tayyor)
+    client = await telegram_ulanish(s)
+    try:
+        print(f"'{s['papka']}' papkasidagi guruhlar olinmoqda...")
+        guruhlar, _ = await papka_guruhlari(client, s["papka"])
+        moslik, moslanmagan, ogoh, papka_id = _moslikni_tekshir(moslik, nomlar, xatolar, guruhlar, jadval)
+        kataklar, guruhsiz = kerakli_kataklar(jadval, s, moslik, yozilganlar, bugun=bugun)
+        for g in guruhsiz:
+            ogoh.append(f"{g}: guruhlar.xlsx da guruh tanlanmagan — yozilmadi.")
+        if not kataklar:
+            print(f"Sanash kerak bo'lgan bo'sh katak yo'q ({sana_matn(tugash)} gacha hammasi to'ldirilgan).")
+            natija = {}
+        else:
+            print(f"{sana_matn(tugash)} gacha {len(kataklar)} ta katak sanaladi. Rejim: {s['rejim']}.")
+
+            def filial_tayyor(filial, qism):
+                for (qator, kun), son in qism.items():
+                    jadval.yoz(qator, kun, son)
+                    yozilganlar.belgila(filial, kun, son)
+                jadval.saqlash()
+                yozilganlar.saqla()
+
+            natija, _, ogoh2 = await sanab_chiqish(client, s, kataklar, moslik, papka_id, filial_tayyor)
+            ogoh += ogoh2
+    finally:
+        await client.disconnect()
     print()
     print(f"Tayyor: {len(natija)} ta katak Excelga yozildi.")
-    if qoshildi:
-        print(f"Jadvalga {len(qoshildi)} ta yangi sana ustuni qo'shildi.")
-    for g in guruhsiz:
-        ogoh.append(f"{g}: guruhlar.xlsx da guruh tanlanmagan — yozilmadi.")
+    if moslanmagan:
+        print(f"\n'{s['papka']}' papkasida bor, lekin hech bir filialga moslanmagan guruhlar (sanalmadi):")
+        for g in moslanmagan:
+            print(f"  - {g.nom}")
     if ogoh:
         print("\nDiqqat:")
         for o in ogoh:
             print(" - " + o)
 
 
-async def buyruq_tekshirish(s, bugun=None):
+async def buyruq_tekshirish(s, bugun=None, faqat_kunlar=None):
     jadval = Jadval(s["excel"], s["varaq"])
-    moslik, idlar = guruhlar_fayl_oqish(GURUHLAR_FAYL)
-    kataklar, _ = kerakli_kataklar(jadval, s, moslik, rejim_tekshirish=True, bugun=bugun)
-    if not kataklar:
-        print("Qo'lda yozilgan katak topilmadi, tekshiradigan narsa yo'q.")
-        return
-    print(f"Siz yozgan {len(kataklar)} ta katak qayta sanaladi (jadval o'zgarmaydi).")
-    natija, ogoh = await sanab_chiqish(s, kataklar, moslik, idlar)
-    tekshiruv_yoz(jadval, kataklar, natija)
-    print("\nTayyor: tekshiruv.xlsx ni oching.")
+    moslik, nomlar, xatolar = guruhlar_fayl_oqish(GURUHLAR_FAYL)
+    if os.path.exists(TEKSHIRUV_FAYL) and excel_ochiqmi(TEKSHIRUV_FAYL):
+        raise Xato("tekshiruv.xlsx ochiq turibdi. Uni yoping va qayta ishga tushiring.")
+    client = await telegram_ulanish(s)
+    try:
+        guruhlar, _ = await papka_guruhlari(client, s["papka"])
+        moslik, _, ogoh, papka_id = _moslikni_tekshir(moslik, nomlar, xatolar, guruhlar, jadval)
+        kataklar, _ = kerakli_kataklar(jadval, s, moslik, Yozilganlar(), rejim="tekshirish",
+                                       bugun=bugun, faqat_kunlar=faqat_kunlar)
+        if not kataklar:
+            print("Qo'lda yozilgan katak topilmadi, tekshiradigan narsa yo'q.")
+            print("(Tekshirish uchun jadvalda bir-ikki kunni o'zingiz sanab yozing va qayta ishga tushiring.)")
+            return
+        print(f"Siz yozgan {len(kataklar)} ta katak qayta sanaladi (Targibot.xlsx o'zgarmaydi).")
+        yozuvlar = []
+        natija, hamma, ogoh2 = await sanab_chiqish(client, s, kataklar, moslik, papka_id, yozuvlar=yozuvlar)
+        ogoh += ogoh2
+    finally:
+        await client.disconnect()
+    teng, jami = tekshiruv_yoz(jadval, kataklar, natija, hamma, yozuvlar)
+    print(f"\nTayyor: tekshiruv.xlsx ni oching. Aynan bir xil chiqqan kataklar: {teng} / {jami}.")
     for o in ogoh:
         print(" - " + o)
 
 
-def tekshiruv_yoz(jadval, kataklar, natija, yol=TEKSHIRUV_FAYL):
+def tekshiruv_yoz(jadval, kataklar, natija, hamma, yozuvlar, yol=None):
+    yol = yol or TEKSHIRUV_FAYL
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "Tekshiruv"
-    ws.append(["Filial", "Sana", "Siz yozgan", "Dastur sanagan", "Farq"])
-    teng = jami = 0
+    ws.title = "Solishtirish"
+    ws.append(["Filial", "Sana", "Siz sanagan", "Dastur sanagan", "Farq (dastur - siz)", "Guruhdagi barcha rasmlar"])
+    teng = jami = siz_jami = d_jami = 0
+    sariq = PatternFill("solid", fgColor="FFEB9C")
     for qator, filial, kun in kataklar:
         if (qator, kun) not in natija:
             continue
@@ -868,29 +1550,74 @@ def tekshiruv_yoz(jadval, kataklar, natija, yol=TEKSHIRUV_FAYL):
         try:
             farq = d - float(siz)
             farq = int(farq) if farq == int(farq) else farq
+            siz_jami += float(siz)
         except (TypeError, ValueError):
             farq = None
         jami += 1
+        d_jami += d
         if farq == 0:
             teng += 1
-        ws.append([filial, kun.strftime("%d.%m.%Y"), siz, d, farq])
+        ws.append([filial, sana_matn(kun), siz, d, farq, hamma.get((qator, kun))])
+        if farq != 0:
+            for c in ws[ws.max_row]:
+                c.fill = sariq
     ws.append([])
-    ws.append([f"Bir xil chiqqanlar: {teng} / {jami}"])
-    for col, w in zip("ABCDE", (22, 12, 12, 16, 8)):
+    ws.append([f"Aynan bir xil chiqqan kataklar: {teng} / {jami}"])
+    ws.append([f"Jami: siz {siz_jami:g} ta, dastur {d_jami} ta"])
+    for col, w in zip("ABCDEF", (22, 12, 12, 16, 18, 24)):
         ws.column_dimensions[col].width = w
-    wb.save(yol)
+
+    ws2 = wb.create_sheet("Har bir rasm")
+    ws2.append(["Filial", "Guruh", "Sana", "Vaqt (Toshkent)", "Sanaldimi", "Sabab", "O'lchami",
+                "Telegramda ochish", "Rasmdagi yozuv (OCR)"])
+    for y in sorted(yozuvlar, key=lambda y: (y["filial"], y["xabar"].date)):
+        x, info = y["xabar"], y["info"]
+        vaqt = x.date if x.date.tzinfo else x.date.replace(tzinfo=dt.timezone.utc)
+        havola = xabar_havola(y["guruh"].entity, x.id)
+        olcham = f"{info.get('w')}x{info.get('h')}" if info.get("w") else ""
+        ws2.append([y["filial"], y["guruh"].nom, sana_matn(y["kun"]), vaqt.astimezone(TOSHKENT).strftime("%H:%M"),
+                    "HA" if y["mos"] else "yo'q", y["sabab"], olcham, havola, (info.get("t") or "")[:300]])
+        if havola:
+            c = ws2.cell(ws2.max_row, 8)
+            c.hyperlink = havola
+            c.font = Font(color="0563C1", underline="single")
+    for col, w in zip("ABCDEFGHI", (18, 30, 12, 10, 10, 24, 11, 32, 80)):
+        ws2.column_dimensions[col].width = w
+    for w in (ws, ws2):
+        for c in w[1]:
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor="DDEBF7")
+        w.freeze_panes = "A2"
+    atomik_saqlash(wb, yol)
+    return teng, jami
 
 
 # --------------------------------------------------------------------- asosiy
 
+def _konsol_sozlash():
+    for oqim in (sys.stdout, sys.stderr):
+        try:
+            oqim.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    logging.basicConfig(level=logging.ERROR, format="%(message)s")
+    logging.getLogger("telethon").setLevel(logging.ERROR)
+
+
 def main(argv):
-    if len(argv) < 2 or argv[1] not in ("guruhlar", "sanash", "tekshirish"):
+    _konsol_sozlash()
+    buyruqlar = {"kirish": buyruq_kirish, "guruhlar": buyruq_guruhlar, "sanash": buyruq_sanash,
+                 "tekshirish": buyruq_tekshirish}
+    if len(argv) < 2 or argv[1] not in buyruqlar:
         print(__doc__)
         return 1
     try:
         s = sozlamalarni_oqish()
-        buyruq = {"guruhlar": buyruq_guruhlar, "sanash": buyruq_sanash, "tekshirish": buyruq_tekshirish}[argv[1]]
-        asyncio.run(buyruq(s))
+        if argv[1] == "tekshirish" and len(argv) > 2:
+            kunlar = {sana_oqish(a) for a in argv[2:]}
+            asyncio.run(buyruq_tekshirish(s, faqat_kunlar=kunlar))
+        else:
+            asyncio.run(buyruqlar[argv[1]](s))
         return 0
     except Xato as e:
         print("\nXATO: " + str(e))
@@ -898,6 +1625,17 @@ def main(argv):
     except KeyboardInterrupt:
         print("\nTo'xtatildi.")
         return 3
+    except Exception:
+        matn = traceback.format_exc()
+        try:
+            with open(XATO_LOG, "a", encoding="utf-8") as f:
+                f.write(f"\n===== {dt.datetime.now():%Y-%m-%d %H:%M:%S} =====\n{matn}")
+        except OSError:
+            pass
+        print("\nKUTILMAGAN XATO yuz berdi:")
+        print(matn.strip().splitlines()[-1])
+        print("Batafsil ma'lumot xato.log fayliga yozildi. Shu faylni dasturchiga yuboring.")
+        return 4
 
 
 if __name__ == "__main__":

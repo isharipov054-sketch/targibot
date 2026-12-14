@@ -1,13 +1,21 @@
-# Telegram sessiya fayllari (hisobingizga kirish kaliti)
+# MAXFIY: Telegram kalitlari va sessiya (hisobingizga kirish kaliti). Hech qachon repoga yuklamang!
+sozlamalar.ini
 *.session
 *.session-journal
+sessiya*
 
-# Jadvallar va dastur yaratadigan fayllar
+# Jadvallar va dastur yaratadigan fayllar (Targibot.xlsx, guruhlar.xlsx, tekshiruv.xlsx ...)
 *.xlsx
+*.xls
+*.tmp
 kesh.json
+yozilganlar.json
+qr_kod.html
 qr_kod.png
+xato.log
 zaxira/
 
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/

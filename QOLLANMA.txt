@@ -1,15 +1,20 @@
 SCREENSHOT SANASH DASTURI — QO'LLANMA
 
 Dastur nima qiladi
-- Targibot.xlsx jadvalingizdagi "+" belgili har bir filial uchun Telegram guruhiga
-  kuniga nechta IMKON screenshoti tashlanganini sanab, o'sha kun ustuniga yozadi.
+- Telegramdagi "Targ'ibot" papkasidagi guruhlarga har kuni nechta IMKON screenshoti
+  tashlanganini sanab, Targibot.xlsx jadvalida o'sha filial qatoriga, o'sha kun ustuniga yozadi.
+- Faqat IMKON reklama posti ko'ringan screenshotlar sanaladi: rasm ichida "IMKON",
+  "yangi yil simfoniyasi" yoki "73 240 04 40" yozuvlaridan biri bo'lishi kerak.
+  Boshqa rasmlar sanalmaydi. Kim tashlagani hisobga olinmaydi, faqat soni.
 - Screenshot tashlanmagan kunga 0 yozadi.
-- "+" qo'yilmagan filiallarga tegmaydi.
-- Siz qo'lda yozib qo'ygan sonlarni o'zgartirmaydi, faqat bo'sh kataklarni to'ldiradi.
-- Jadvalga 18-31-dekabr ustunlarini ham o'zi qo'shadi.
-- Har ishga tushganda jadvalning eski nusxasini "zaxira" papkasiga saqlab qo'yadi.
-- Dastur Telegramda faqat o'qiydi: hech narsa yubormaydi, hech narsani o'chirmaydi.
-- Sanalar Toshkent vaqti bo'yicha. Odatda kechagi kungacha sanaydi.
+- "Targ'ibot guruhlari" ustunida "+" qo'yilmagan filiallarga tegmaydi.
+- Siz qo'lda yozgan sonlarni o'zgartirmaydi, faqat bo'sh kataklarni to'ldiradi.
+- Jadvalga 31-dekabrgacha yetmagan kun ustunlarini o'zi qo'shadi (xuddi shu formatda).
+- Har ishga tushganda jadvalning nusxasini "zaxira" papkasiga saqlab qo'yadi.
+- Telegramda faqat o'qiydi: hech narsa yubormaydi, hech narsani o'chirmaydi,
+  xabarlarni "o'qildi" qilmaydi. (Dasturda buning uchun maxsus himoya bor.)
+- Sanalar Toshkent vaqti bo'yicha (kun 00:00 dan 23:59 gacha).
+- Har kuni ishga tushirilganda kechagi kungacha bo'sh qolgan kunlarni sanaydi.
 
 
 BIR MARTALIK SOZLASH
@@ -19,87 +24,150 @@ BIR MARTALIK SOZLASH
   - O'rnatishning birinchi oynasida pastdagi "Add python.exe to PATH" belgisini
     albatta qo'ying, keyin "Install Now" ni bosing.
 
-2-qadam. Telegram kalitini oling
+2-qadam. Kerakli qismlarni o'rnating
+  - 0_ornatish.bat ni ikki marta bosing. Internet kerak, 5-10 daqiqa oladi.
+  - Oxirida "Tayyor" chiqsa, oynani yoping. Papkada sozlamalar.ini fayli paydo bo'ladi.
+  - Dasturning yangi versiyasini olganingizda ham buni bir marta qayta ishga tushiring.
+
+3-qadam. Telegram kalitini oling (api_id va api_hash)
   - Brauzerda https://my.telegram.org ni oching, telefon raqamingizni kiriting.
-    Kod Telegram ilovangizga keladi.
+    Kod SMS ga emas, Telegram ilovangizga ("Telegram" nomli chatga) keladi.
   - "API development tools" bo'limiga kiring.
-  - App title va Short name ga istalgan nom yozing (masalan: Qalam sanash),
+  - App title va Short name ga istalgan nom yozing (masalan: Targibot sanash),
     Platform: Desktop. "Create application" ni bosing.
-  - Chiqqan "api_id" (raqam) va "api_hash" (uzun harf-raqam) ni ko'chirib oling.
+  - Chiqqan "api_id" (raqam) va "api_hash" (32 ta harf-raqam) ni ko'chirib oling.
   - Dastur papkasidagi sozlamalar.ini faylini Notepad bilan oching va yozing:
         api_id = 1234567
-        api_hash = abcdef0123456789...
+        api_hash = abcdef0123456789abcdef0123456789
     Saqlang.
 
-3-qadam. Jadvalni papkaga qo'ying
+4-qadam. Telegramda "Targ'ibot" papkasini oching
+  - Telegram > Sozlamalar (Настройки) > Chat papkalari (Папки с чатами) > Yangi papka.
+  - Nomini Targ'ibot qo'ying va filiallarning targ'ibot guruhlarini shu papkaga qo'shing.
+  - Dastur faqat shu papkadagi guruhlarni ko'radi, boshqa chatlaringizga qaramaydi.
+  - Papka nomi boshqacha bo'lsa, sozlamalar.ini da "papka =" qatorini o'zgartiring.
+
+5-qadam. Jadvalni papkaga qo'ying
   - Targibot.xlsx faylingizni shu papkaga ko'chiring (nomi aynan Targibot.xlsx bo'lsin).
 
-4-qadam. Kerakli qismlarni o'rnating
-  (Oldin o'rnatgan bo'lsangiz ham, yangi versiyada yana bir marta ishga tushiring.)
-  - 0_ornatish.bat ni ikki marta bosing. Internet kerak, 5-10 daqiqa oladi.
-  - Oxirida qizil xato chiqmasa, oynani yoping.
-
-5-qadam. Telegramga kiring va guruhlarni moslang
-  - 1_guruhlarni_moslash.bat ni ikki marta bosing.
-  - Dastur "1 yoki 2" ni so'raydi. 1 ni yozib Enter bosing (QR kod bilan kirish):
-      * Ekranda va alohida rasmda QR kod chiqadi.
-      * Telefoningizda Telegram > Sozlamalar (Настройки) > Qurilmalar (Устройства) >
+6-qadam. Telegramga kiring
+  - 1_kirish.bat ni ikki marta bosing.
+  - Dastur "1 yoki 2" ni so'raydi. 1 ni yozib Enter bosing (QR kod bilan kirish, TAVSIYA):
+      * Brauzerda QR kod ochiladi (qr_kod.html). Dastur oynasida ham QR kod chiqadi.
+      * Telefoningizda: Telegram > Sozlamalar (Настройки) > Qurilmalar (Устройства) >
         "Kompyuterni ulash" (Подключить устройство) ni bosing va telefonni QR kodga tuting.
-      * QR kod har bir daqiqada yangilanadi, eng oxirgisini skanerlang.
-  - 2 ni tanlasangiz, telefon raqam so'raladi (+998901234567 ko'rinishida) va kod yuboriladi.
-    Dastur kod qayerga ketganini yozadi: Telegram ilovasiga, SMS ga yoki pochtangizga.
-    Kod kelmasa, shunchaki Enter bosing — QR kodga o'tadi.
-  - Telegramda ikki bosqichli parol qo'ygan bo'lsangiz, uni ham so'raydi
+      * QR kod har ~30 soniyada o'zi yangilanadi (brauzerdagi sahifa ham), shuning uchun
+        shoshilmang — 5 daqiqa vaqtingiz bor.
+  - 2 ni tanlasangiz, telefon raqam so'raladi (+998901234567) va kod yuboriladi.
+      * Dastur kod QAYERGA ketganini yozadi. Ko'pincha kod SMS ga emas, Telegram
+        ilovangizdagi ko'k belgili "Telegram" nomli chatga keladi — o'sha yerni qarang.
+      * Kod kelmasa, "q" yozib Enter bosing — Telegram imkon bersa, SMS yoki qo'ng'iroq
+        orqali qayta yuboradi.
+      * Baribir kelmasa, shunchaki Enter bosing — QR kodga o'tadi.
+  - Telegramda ikki bosqichli himoya (bulutli parol) qo'ygan bo'lsangiz, uni ham so'raydi
     (yozayotganda ekranda ko'rinmaydi, bu normal).
   - Telegram "ko'p urinish" deb to'xtatsa, dastur necha daqiqa kutish kerakligini yozadi.
-  - Kirish faqat birinchi marta. Keyin dastur o'zi kiradi.
-  - Tugagach, papkada guruhlar.xlsx paydo bo'ladi. Uni oching:
-      A ustun — filial, B ustun — dastur topgan Telegram guruh.
-      Har birini tekshiring. Noto'g'ri bo'lsa yoki "TOPILMADI" yozilgan bo'lsa,
-      B katakni bosing, o'ng tomonda strelka chiqadi, ro'yxatdan to'g'ri guruhni tanlang.
-      Bitta filialning 2 ta guruhi bo'lsa, pastga yangi qator qo'shib, A ga xuddi shu
-      filial nomini, B ga ikkinchi guruhni yozing — sonlar qo'shib hisoblanadi.
+  - Kirilgach, dastur papkadagi guruhlar ro'yxatini ko'rsatadi. Kirish faqat birinchi
+    marta kerak: keyin dastur o'zi kiradi. Telegramda Qurilmalar ro'yxatida
+    "Targibot sanash" degan qurilma paydo bo'ladi — uni o'chirmang.
+
+7-qadam. Guruhlarni filiallarga moslang
+  - 2_guruhlarni_moslash.bat ni ikki marta bosing.
+  - Dastur papkadagi guruhlar nomiga qarab har bir "+" filialga guruh taklif qiladi
+    va guruhlar.xlsx faylini yaratadi. Ekranda qaysi filialga guruh topilmagani va
+    papkada bor, lekin hech bir filialga moslanmagan guruhlar ham yoziladi.
+  - guruhlar.xlsx ni oching:
+      "Moslik" varag'i: A — filial, B — dastur taklif qilgan guruh, C — izoh.
+        Har birini tekshiring. Noto'g'ri bo'lsa yoki "TOPILMADI" yozilgan bo'lsa,
+        B katakni bosing, o'ng tomonda strelka chiqadi, ro'yxatdan to'g'ri guruhni tanlang.
+        Bitta filialning 2 ta guruhi bo'lsa, pastga yangi qator qo'shib, A ga xuddi shu
+        filial nomini, B ga ikkinchi guruhni yozing — sonlar qo'shib yoziladi.
+      "Papkadagi guruhlar" varag'i: papkadagi barcha guruhlar. "Holati" ustunida
+        hech bir filialga tanlanmaganlari qizil "MOSLANMAGAN" bo'lib ko'rinadi.
   - Saqlang va yoping.
-  Bu qadam faqat bir marta. Yangi guruh ochilsa yoki "+" qo'shsangiz, qayta ishga
-  tushiring — oldingi tanlovlaringiz saqlanib qoladi.
+  Yangi guruh ochilsa yoki jadvalga "+" qo'shsangiz, qayta ishga tushiring —
+  oldingi tanlovlaringiz saqlanib qoladi (guruh nomi o'zgarsa ham).
 
 
-HAR KUNI
+BIRINCHI KUNI: DASTUR TO'G'RI SANAYAPTIMI? (tavsiya etiladi)
 
-  - Ertalab Targibot.xlsx yopiq ekanini tekshiring.
-  - 2_sanash.bat ni ikki marta bosing.
-  - Dastur har bir filialni sanab, ekranga chiqarib boradi va Excelga yozadi.
-  - "Tayyor" yozuvi chiqqach, Targibot.xlsx ni ochib ko'rishingiz mumkin.
+  - Jadvalda bir-ikki kunni o'zingiz qo'lda sanab yozib qo'ying (buni allaqachon
+    qilgan bo'lsangiz, shu kataklar ishlatiladi).
+  - 4_tekshirish.bat ni ishga tushiring. U siz qo'lda yozgan kataklarni qayta sanaydi.
+    Targibot.xlsx O'ZGARMAYDI. Natija tekshiruv.xlsx ga yoziladi:
+      "Solishtirish" varag'i: Siz sanagan | Dastur sanagan | Farq | Guruhdagi barcha rasmlar.
+         Farq bor qatorlar sariq rangda.
+      "Har bir rasm" varag'i: har bir rasm — sanaldimi, nega (qaysi yozuv topildi),
+         rasm o'lchami, rasmdagi o'qilgan matn va Telegramda ochish havolasi.
+  - Farq bo'lsa, "Har bir rasm" varag'idan qaysi rasm xato baholanganini ko'ring:
+      * Reklama rasmining o'zi (screenshot emas) sanalib qolgan bo'lsa:
+        sozlamalar.ini da min_nisbat = 1.5 qiling.
+      * Screenshot sanalmay qolgan bo'lsa: rasmdagi o'qilgan matnga qarang va kerakli
+        so'zni sozlamalar.ini dagi "belgilar" ga vergul bilan qo'shing.
+  - Dastur avval sana so'raydi: faqat bitta kunni tekshirish uchun sanani yozing
+    (masalan 05.12.2026), barcha qo'lda yozilgan kunlar uchun shunchaki Enter bosing.
+  - Sozlamani o'zgartirgach, 4_tekshirish.bat ni yana ishga tushiring: rasmlar qayta
+    yuklanmaydi (eslab qolingan), natija bir zumda chiqadi.
+  - Farq tushunarsiz bo'lsa, tekshiruv.xlsx ni dasturchiga yuboring.
+
+
+HAR KUNI ERTALAB
+
+  - Targibot.xlsx yopiq ekanini tekshiring.
+  - 3_sanash.bat ni ikki marta bosing.
+  - Dastur avval jadval zaxirasini saqlaydi, keyin har bir filialni sanab,
+    ekranga chiqarib boradi va Excelga yozadi.
+  - "Tayyor" chiqqach, Targibot.xlsx ni ochib ko'rishingiz mumkin.
+  - Oxirida "Diqqat" bo'limi chiqsa, o'qing: masalan guruh papkadan chiqib ketgan,
+    filialga guruh tanlanmagan yoki rasm yuklanmagan bo'lishi mumkin.
 
   Birinchi marta 1-dekabrdan beri bo'sh qolgan hamma kunlarni sanaydi, shuning uchun
   uzoq vaqt (bir-ikki soat) ketishi mumkin. Keyingi kunlarda faqat kechagi kun
-  sanaladi va ancha tez tugaydi. O'qilgan rasmlar eslab qolinadi (kesh.json),
+  sanaladi va ancha tez tugaydi. O'qilgan rasmlar eslab qolinadi (kesh.json):
   to'xtatib qayta ishga tushirsangiz, boshidan o'qimaydi. Har filial tugashi bilan
-  Excelga yozib boriladi.
-
-
-DASTUR TO'G'RI SANAYAPTIMI? (ixtiyoriy, bir marta)
-
-  - 3_tekshirish.bat ni ishga tushiring. U siz qo'lda yozgan kunlarni qayta sanaydi
-    va tekshiruv.xlsx ga "Siz yozgan" va "Dastur sanagan" ni yonma-yon yozadi.
-    Jadvalingiz o'zgarmaydi.
-  - Farq katta bo'lsa, menga tekshiruv.xlsx ni yuboring — sozlab beraman.
+  Excelga yozib boriladi. Biror rasm yuklanmasa, o'sha kun yozilmaydi (bo'sh qoladi)
+  va keyingi safar qayta sanaladi — chala son yozilib qolmaydi.
 
 
 SOZLAMALAR (sozlamalar.ini)
 
-  rejim = imkon     faqat IMKON screenshotlari (rasm ichidagi yozuvni o'qiydi)
-  rejim = hammasi   barcha rasmlar sanaladi (tezroq, lekin boshqa rasmlar ham kiradi)
-  belgilar = ...    rasmda shulardan biri bo'lsa sanaladi. Yangi aksiya bo'lsa,
-                    uning so'zini vergul bilan qo'shing.
-  qolda_yozilganni_ozgartirish = ha   qo'lda yozganlaringizni ham qayta sanab yozadi.
-  boshlanish / tugash                 boshqa oyni sanash uchun sanalarni o'zgartiring.
+  papka = Targ'ibot   Telegramdagi papka nomi
+  rejim = imkon       faqat IMKON screenshotlari (rasm ichidagi yozuvni o'qiydi)
+  rejim = hammasi     barcha rasmlar sanaladi (tezroq, lekin boshqa rasmlar ham kiradi)
+  belgilar = ...      rasmda shulardan biri bo'lsa sanaladi. Yangi aksiya bo'lsa,
+                      uning so'zini vergul bilan qo'shing.
+  min_nisbat = 1.5    faqat tik (telefon screenshoti shaklidagi) rasmlar sanaladi
+  qolda_yozilganni_ozgartirish = ha    qo'lda yozganlaringizni ham qayta sanab yozadi
+  dastur_yozganini_qayta_sanash = ha   dastur oldin yozgan sonlarni qayta sanaydi
+                                       (belgilarni o'zgartirgandan keyin foydali)
+  boshlanish / tugash                  boshqa oyni sanash uchun sanalarni o'zgartiring
+
+
+KIRISHDA MUAMMO BO'LSA
+
+  "Kod kelmadi"
+    - Kod odatda SMS ga emas, Telegram ilovasidagi "Telegram" (ko'k belgili) chatiga keladi.
+      Telefoningizda ham, kompyuterdagi Telegramda ham qarang.
+    - "q" yozib qayta yuborishni so'rang yoki shunchaki QR kod bilan kiring (1-usul).
+  "QR kod skanerlanmayapti"
+    - Telefondagi oddiy kamera emas, aynan Telegram ichidagi Sozlamalar > Qurilmalar >
+      "Kompyuterni ulash" tugmasidan skanerlang.
+    - Brauzerdagi QR kod kattaroq va aniqroq; dastur oynasidagisi zaxira uchun.
+  "api_id yoki api_hash noto'g'ri"
+    - my.telegram.org dan qayta, bo'sh joysiz ko'chiring.
+  "Sessiya fayli buzilgan"
+    - Papkadagi sessiya.session faylini o'chiring va 1_kirish.bat ni qayta ishga tushiring.
+  "papka topilmadi" / "papka bo'sh"
+    - Dastur Telegramdagi papkalaringiz ro'yxatini yozadi. sozlamalar.ini dagi "papka ="
+      nomini shu ro'yxatdagidek yozing yoki papkaga guruhlarni qo'shing.
 
 
 MUHIM
 
   - "sessiya.session" fayli sizning Telegram akkauntingizga kirish kaliti.
-    Uni hech kimga yubormang. api_hash ni ham hech kimga bermang.
+    Uni hech kimga yubormang. sozlamalar.ini dagi api_hash ni ham hech kimga bermang.
+  - Telegramdan chiqarib yuborish kerak bo'lsa: Telegram > Sozlamalar > Qurilmalar >
+    "Targibot sanash" ni o'chiring va sessiya.session faylini o'chiring.
   - Excel ochiq tursa, dastur yoza olmaydi va "Excel faylni yoping" deb aytadi.
   - Biror narsa noto'g'ri bo'lsa, "zaxira" papkasida jadvalning eski nusxalari bor.
-  - Xato chiqsa, oynadagi yozuvni rasmga olib menga yuboring.
+  - Kutilmagan xato chiqsa, xato.log faylini va oynadagi yozuvni dasturchiga yuboring.
