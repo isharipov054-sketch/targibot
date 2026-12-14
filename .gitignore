@@ -1,0 +1,13 @@
+# Telegram sessiya fayllari (hisobingizga kirish kaliti)
+*.session
+*.session-journal
+
+# Jadvallar va dastur yaratadigan fayllar
+*.xlsx
+kesh.json
+qr_kod.png
+zaxira/
+
+# Python
+__pycache__/
+*.pyc
