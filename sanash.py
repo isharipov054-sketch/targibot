@@ -101,7 +101,7 @@ def sozlamalarni_oqish(yol=SOZLAMALAR):
     s["rejim"] = cp.get("sanash", "rejim", fallback="imkon").strip().lower()
     if s["rejim"] not in ("imkon", "hammasi"):
         raise Xato("sozlamalar.ini da rejim faqat 'imkon' yoki 'hammasi' bo'lishi mumkin.")
-    belgilar = cp.get("sanash", "belgilar", fallback="IMKON, yangi yil simfoniyasi, 73 240 04 40")
+    belgilar = cp.get("sanash", "belgilar", fallback="IMKON, yangi yil simfoniyasi, 73 240 04 40, xEKQGgDwnidiZWMy")
     s["belgilar"] = [b.strip() for b in belgilar.split(",") if b.strip()]
     if s["rejim"] == "imkon" and not s["belgilar"]:
         raise Xato("sozlamalar.ini da 'belgilar' bo'sh. Masalan: belgilar = IMKON, yangi yil simfoniyasi, 73 240 04 40")

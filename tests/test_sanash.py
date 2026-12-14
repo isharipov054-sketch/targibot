@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sanash  # noqa: E402
 
 S = {
-    "rejim": "imkon", "belgilar": ["IMKON", "yangi yil simfoniyasi", "73 240 04 40"], "min_nisbat": 0,
+    "rejim": "imkon", "belgilar": ["IMKON", "yangi yil simfoniyasi", "73 240 04 40", "xEKQGgDwnidiZWMy"], "min_nisbat": 0,
     "boshlanish": dt.date(2026, 12, 1), "tugash": dt.date(2026, 12, 31),
     "ustiga_yozish": False, "dastur_qayta": False, "bugun_ham": False,
 }
@@ -140,6 +140,8 @@ def test_guruhlar_fayl(tmp_path):
     ("Yangi yil\nsimfoniyasi!", True),
     ("YANGI YIL SIMFONIYASI", True),
     ("Tel: +998 73 240-04-40", True),
+    ("Batafsil ma'lumot uchun https://t.me/+xEKQGgDwnidiZWMy 10:21", True),
+    ("https://t.me/+boshqaHavola123", False),
     ("Yangi imkoniyatlar sizni kutmoqda", False),
     ("Bugun ob-havo yaxshi 12:30 87%", False),
     ("", False),
