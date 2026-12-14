@@ -21,6 +21,10 @@ BIR MARTALIK SOZLASH
 
 1-qadam. Python o'rnating
   - python.org saytidan Windows uchun Python 3.12 ni yuklab oling.
+    DIQQAT: Python 3.15 va undan yangisi hozircha ishlamaydi (matn o'qish kutubxonasi
+    ular uchun chiqmagan). Kompyuterda 3.15 bo'lsa, uni o'chirmang, yoniga 3.12 ni o'rnating —
+    dastur 3.12 ni o'zi topadi. Yangi "Python install manager" bo'lsa, 0_ornatish.bat
+    3.12 ni o'zi o'rnatib ko'radi (yoki buyruq qatorida: py install 3.12).
   - O'rnatishning birinchi oynasida pastdagi "Add python.exe to PATH" belgisini
     albatta qo'ying, keyin "Install Now" ni bosing.
 

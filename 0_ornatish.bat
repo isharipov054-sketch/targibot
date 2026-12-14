@@ -3,12 +3,12 @@ chcp 65001 >nul
 set PYTHONIOENCODING=utf-8
 title O'rnatish
 cd /d "%~dp0"
-set "PY="
-where py >nul 2>nul && set "PY=py -3"
-if not defined PY (where python >nul 2>nul && set "PY=python")
+call "%~dp0_python.bat" >nul
 if not defined PY (
-  echo Python topilmadi. QOLLANMA.txt dagi 1-qadamni bajaring: python.org dan Python 3.12 o'rnating
-  echo va o'rnatishda "Add python.exe to PATH" belgisini qo'ying.
+  echo Mos Python 3.12 topilmadi, o'rnatishga urinib ko'ramiz...
+  py install 3.12
+)
+call "%~dp0_python.bat" || (
   pause
   exit /b 1
 )

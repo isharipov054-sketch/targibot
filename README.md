@@ -19,6 +19,7 @@ Windows noutbukda, o'z Telegram akkauntingiz bilan ishlaydi (server kerak emas).
 | Fayl | Vazifasi |
 |---|---|
 | `0_ornatish.bat` | Kerakli kutubxonalarni o'rnatadi, `sozlamalar.ini` ni yaratadi |
+| `_python.bat` | Mos Python versiyasini (3.11–3.14) topadi, boshqa .bat fayllar ishlatadi |
 | `1_kirish.bat` | Telegramga kirish (bir marta) va papkani tekshirish |
 | `2_guruhlarni_moslash.bat` | Papkadagi guruhlarni filiallarga moslaydi (`guruhlar.xlsx`) |
 | `3_sanash.bat` | Har kuni: screenshotlarni sanab, jadvalga yozadi |
@@ -30,7 +31,7 @@ Windows noutbukda, o'z Telegram akkauntingiz bilan ishlaydi (server kerak emas).
 
 ## Qisqacha ishga tushirish
 
-1. Windows uchun Python 3.12 o'rnating ("Add python.exe to PATH" belgisi bilan).
+1. Windows uchun Python 3.12 o'rnating ("Add python.exe to PATH" belgisi bilan). Python 3.15 hozircha mos emas.
 2. `0_ornatish.bat` ni ishga tushiring.
 3. my.telegram.org dan `api_id` va `api_hash` oling va `sozlamalar.ini` ga yozing.
 4. Telegramda "Targ'ibot" papkasini oching va guruhlarni unga qo'shing.
