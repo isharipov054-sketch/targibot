@@ -1534,38 +1534,118 @@ async def buyruq_tekshirish(s, bugun=None, faqat_kunlar=None):
         print(" - " + o)
 
 
+def _son(v):
+    try:
+        f = float(v)
+        return int(f) if f == int(f) else f
+    except (TypeError, ValueError):
+        return None
+
+
+def _solishtirish_jadvali(ws, jadval, kataklar, natija, hamma):
+    """
+    Targibot jadvali ko'rinishida: filiallar chapda pastga, sanalar tepada.
+    Har bir sana ostida ikki ustun: "Siz" (qo'lda sanagan) va "Dastur".
+    Farq bor kataklar sariq. Qaytaradi: (bir xil chiqqanlar, jami solishtirilgan).
+    """
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Alignment, Border, Side
+
+    sariq = PatternFill("solid", fgColor="FFEB9C")
+    sarlavha_rang = PatternFill("solid", fgColor="DDEBF7")
+    ingichka = Side(style="thin", color="BFBFBF")
+    chegara = Border(left=ingichka, right=ingichka, top=ingichka, bottom=ingichka)
+    markaz = Alignment(horizontal="center", vertical="center")
+    qalin = Font(bold=True)
+
+    tekshirilgan = {(q, k) for q, _, k in kataklar if (q, k) in natija}
+    kunlar = sorted({k for _, k in tekshirilgan})
+    qatorlar = [(q, f) for q, f, _ in jadval.qatorlar if any((q, k) in tekshirilgan for k in kunlar)]
+
+    ws.cell(1, 1, "№")
+    ws.cell(1, 2, "Filial nomi")
+    ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=1)
+    ws.merge_cells(start_row=1, start_column=2, end_row=2, end_column=2)
+    for i, kun in enumerate(kunlar + ["Jami"]):
+        c = 3 + 2 * i
+        bosh = ws.cell(1, c, dt.datetime(kun.year, kun.month, kun.day) if kun != "Jami" else "Jami")
+        bosh.number_format = "dd.mm.yyyy"
+        ws.merge_cells(start_row=1, start_column=c, end_row=1, end_column=c + 1)
+        ws.cell(2, c, "Siz")
+        ws.cell(2, c + 1, "Dastur")
+        ws.column_dimensions[get_column_letter(c)].width = 6
+        ws.column_dimensions[get_column_letter(c + 1)].width = 8
+    oxirgi_ustun = 4 + 2 * len(kunlar)
+    for r in (1, 2):
+        for c in range(1, oxirgi_ustun + 1):
+            k = ws.cell(r, c)
+            k.font, k.fill, k.alignment, k.border = qalin, sarlavha_rang, markaz, chegara
+    ws.column_dimensions["A"].width = 5
+    ws.column_dimensions["B"].width = 22
+
+    teng = jami = 0
+    kun_jami = {k: [0, 0] for k in kunlar}
+    for n, (q, filial) in enumerate(qatorlar, 1):
+        r = n + 2
+        ws.cell(r, 1, n)
+        ws.cell(r, 2, filial)
+        siz_j = d_j = 0
+        for i, kun in enumerate(kunlar):
+            c = 3 + 2 * i
+            if (q, kun) not in tekshirilgan:
+                continue
+            siz = _son(jadval.qiymat(q, kun))
+            d = natija[(q, kun)]
+            k_siz = ws.cell(r, c, siz if siz is not None else jadval.qiymat(q, kun))
+            k_d = ws.cell(r, c + 1, d)
+            hammasi = hamma.get((q, kun))
+            if hammasi is not None:
+                k_d.comment = Comment(f"Guruhdagi barcha rasmlar: {hammasi}", "Targibot")
+            jami += 1
+            if siz == d:
+                teng += 1
+            else:
+                k_siz.fill = k_d.fill = sariq
+            siz_j += siz or 0
+            d_j += d
+            kun_jami[kun][0] += siz or 0
+            kun_jami[kun][1] += d
+        c = 3 + 2 * len(kunlar)
+        ws.cell(r, c, siz_j)
+        ws.cell(r, c + 1, d_j)
+        if siz_j != d_j:
+            ws.cell(r, c).fill = ws.cell(r, c + 1).fill = sariq
+        for cc in range(1, oxirgi_ustun + 1):
+            ws.cell(r, cc).border = chegara
+            if cc >= 3:
+                ws.cell(r, cc).alignment = markaz
+        ws.cell(r, c).font = ws.cell(r, c + 1).font = qalin
+
+    r = len(qatorlar) + 3
+    ws.cell(r, 2, "Jami")
+    for i, kun in enumerate(kunlar):
+        ws.cell(r, 3 + 2 * i, kun_jami[kun][0])
+        ws.cell(r, 4 + 2 * i, kun_jami[kun][1])
+    ws.cell(r, 3 + 2 * len(kunlar), sum(v[0] for v in kun_jami.values()))
+    ws.cell(r, 4 + 2 * len(kunlar), sum(v[1] for v in kun_jami.values()))
+    for cc in range(1, oxirgi_ustun + 1):
+        k = ws.cell(r, cc)
+        k.font, k.border, k.fill = qalin, chegara, sarlavha_rang
+        if cc >= 3:
+            k.alignment = markaz
+    ws.cell(r + 2, 2, f"Aynan bir xil chiqqan kataklar: {teng} / {jami}. "
+                      "Sariq — farq bor. Dastur ustunidagi katakka sichqonchani olib borsangiz, "
+                      "guruhdagi barcha rasmlar soni ko'rinadi.")
+    ws.freeze_panes = "C3"
+    return teng, jami
+
+
 def tekshiruv_yoz(jadval, kataklar, natija, hamma, yozuvlar, yol=None):
     yol = yol or TEKSHIRUV_FAYL
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Solishtirish"
-    ws.append(["Filial", "Sana", "Siz sanagan", "Dastur sanagan", "Farq (dastur - siz)", "Guruhdagi barcha rasmlar"])
-    teng = jami = siz_jami = d_jami = 0
-    sariq = PatternFill("solid", fgColor="FFEB9C")
-    for qator, filial, kun in kataklar:
-        if (qator, kun) not in natija:
-            continue
-        siz = jadval.qiymat(qator, kun)
-        d = natija[(qator, kun)]
-        try:
-            farq = d - float(siz)
-            farq = int(farq) if farq == int(farq) else farq
-            siz_jami += float(siz)
-        except (TypeError, ValueError):
-            farq = None
-        jami += 1
-        d_jami += d
-        if farq == 0:
-            teng += 1
-        ws.append([filial, sana_matn(kun), siz, d, farq, hamma.get((qator, kun))])
-        if farq != 0:
-            for c in ws[ws.max_row]:
-                c.fill = sariq
-    ws.append([])
-    ws.append([f"Aynan bir xil chiqqan kataklar: {teng} / {jami}"])
-    ws.append([f"Jami: siz {siz_jami:g} ta, dastur {d_jami} ta"])
-    for col, w in zip("ABCDEF", (22, 12, 12, 16, 18, 24)):
-        ws.column_dimensions[col].width = w
+    teng, jami = _solishtirish_jadvali(ws, jadval, kataklar, natija, hamma)
 
     ws2 = wb.create_sheet("Har bir rasm")
     ws2.append(["Filial", "Guruh", "Sana", "Vaqt (Toshkent)", "Sanaldimi", "Sabab", "O'lchami",
@@ -1583,11 +1663,10 @@ def tekshiruv_yoz(jadval, kataklar, natija, hamma, yozuvlar, yol=None):
             c.font = Font(color="0563C1", underline="single")
     for col, w in zip("ABCDEFGHI", (18, 30, 12, 10, 10, 24, 11, 32, 80)):
         ws2.column_dimensions[col].width = w
-    for w in (ws, ws2):
-        for c in w[1]:
-            c.font = Font(bold=True)
-            c.fill = PatternFill("solid", fgColor="DDEBF7")
-        w.freeze_panes = "A2"
+    for c in ws2[1]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill("solid", fgColor="DDEBF7")
+    ws2.freeze_panes = "A2"
     atomik_saqlash(wb, yol)
     return teng, jami
 

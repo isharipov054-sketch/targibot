@@ -436,8 +436,18 @@ def test_buyruq_sanash_toliq(tmp_path, monkeypatch):
     monkeypatch.setattr(sanash, "TEKSHIRUV_FAYL", str(tmp_path / "tekshiruv.xlsx"))
     asyncio.run(sanash.buyruq_tekshirish(s, bugun=dt.date(2026, 12, 4)))
     t = openpyxl.load_workbook(str(tmp_path / "tekshiruv.xlsx"))
-    qatorlar = [r for r in t["Solishtirish"].iter_rows(min_row=2, max_row=3, values_only=True)]
-    assert qatorlar == [("Шаҳрихон", "01.12.2026", 7, 1, -6, 1), ("Риштон", "02.12.2026", 0, 0, 0, 0)]
+    ws = t["Solishtirish"]
+    # filiallar chapda pastga, sanalar tepada; har sana ostida "Siz" | "Dastur"
+    assert ws["B1"].value == "Filial nomi"
+    assert sanash.katak_sana(ws["C1"].value) == dt.date(2026, 12, 1)
+    assert sanash.katak_sana(ws["E1"].value) == dt.date(2026, 12, 2)
+    assert (ws["C2"].value, ws["D2"].value) == ("Siz", "Dastur")
+    qatorlar = [r for r in ws.iter_rows(min_row=3, max_row=5, values_only=True)]
+    assert qatorlar[0][:8] == (1, "Шаҳрихон", 7, 1, None, None, 7, 1)
+    assert qatorlar[1][:8] == (2, "Риштон", None, None, 0, 0, 0, 0)
+    assert qatorlar[2][1] == "Jami" and qatorlar[2][6:8] == (7, 1)
+    assert ws["C3"].fill.fgColor.rgb.endswith("FFEB9C")  # farq bor -> sariq
+    assert ws["E4"].fill.fgColor.rgb != ws["C3"].fill.fgColor.rgb
     assert t["Har bir rasm"].max_row == 2
 
 
