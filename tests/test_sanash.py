@@ -416,13 +416,13 @@ def test_buyruq_sanash_toliq(tmp_path, monkeypatch):
         return guruhlar, []
 
     class Tan:
-        def tahlil(self, b):
-            return {"t": b.decode(), "w": 600, "h": 1300}
+        def tahlil(self, b, faqat_tepa=False):
+            return {"t": b.decode(), "y": "12:00 67%", "w": 600, "h": 1300}
 
     monkeypatch.setattr(sanash, "telegram_ulanish", ulan)
     monkeypatch.setattr(sanash, "papka_guruhlari", papka)
     monkeypatch.setattr(sanash, "Tanigich", Tan)
-    s = dict(S, excel=yol, varaq="Лист1", papka="Targ'ibot")
+    s = dict(S, excel=yol, varaq="Лист1", papka="Targ'ibot", faqat_screenshot=True)
     asyncio.run(sanash.buyruq_sanash(s, bugun=dt.date(2026, 12, 4)))
     ws = openpyxl.load_workbook(yol)["Лист1"]
     assert [ws.cell(2, c).value for c in (4, 5, 6)] == [7, 0, 2]   # 7 qo'lda yozilgan, o'zgarmadi
@@ -451,6 +451,55 @@ def test_buyruq_sanash_toliq(tmp_path, monkeypatch):
     assert t["Har bir rasm"].max_row == 2
 
 
+# ------------------------------------------------------- screenshot yoki flayer
+
+def test_soat_bormi():
+    assert sanash.soat_bormi("15:30回 4G 67") == "15:30"
+    assert sanash.soat_bormi("10:21$ Q 55%") == "10:21"
+    assert sanash.soat_bormi("9.05 LTE") == "9.05"
+    assert sanash.soat_bormi("IMKON 31 - dekabr 30%") is None
+    assert sanash.soat_bormi("25:70") is None
+
+
+def test_faqat_screenshot():
+    s = dict(S, faqat_screenshot=True)
+    screenshot = {"t": "YANGI YIL SIMFONIYASI IMKON", "y": "15:30 4G 67", "w": 591, "h": 1280}
+    flayer = {"t": "YANGI YIL SIMFONIYASI IMKON", "y": "IMKON SAVDO", "w": 960, "h": 1280}
+    assert sanash.rasm_baho(screenshot, s) == (True, "topildi: IMKON; tepada soat 15:30")
+    mos, sabab = sanash.rasm_baho(flayer, s)
+    assert mos is False and "flayer" in sabab
+    assert sanash.rasm_baho(flayer, S)[0] is True  # faqat_screenshot = yoq
+    assert sanash.tepa_kerakmi({"t": "IMKON", "w": 1, "h": 2}, s)
+    assert not sanash.tepa_kerakmi(screenshot, s)
+    assert not sanash.tepa_kerakmi({"t": "IMKON", "w": 1, "h": 2}, S)
+
+
+def test_eski_kesh_tepasi_oqiladi(tmp_path):
+    """Eski keshda tepadagi matn yo'q: rasm qayta yuklanib, faqat tepasi o'qiladi."""
+    s = dict(S, faqat_screenshot=True)
+    kun = dt.date(2026, 12, 1)
+    x = [Xabar(1, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone.utc)),
+         Xabar(2, dt.datetime(2026, 12, 1, 7, 0, tzinfo=dt.timezone.utc))]
+    kesh = sanash.Kesh(str(tmp_path / "k.json"))
+    kesh.d = {"7:1": {"t": "IMKON", "w": 600, "h": 1300}, "7:2": {"t": "IMKON", "w": 900, "h": 1200}}
+    chaqiruv = []
+
+    async def yuklab_ol(m):
+        return str(m.id).encode()
+
+    async def tahlil(b, faqat_tepa=False):
+        chaqiruv.append((int(b), faqat_tepa))
+        return {"y": "15:30 67%" if b == b"1" else "IMKON SAVDO MARKAZI", "w": 600, "h": 1300}
+
+    son, hamma, _ = asyncio.run(sanash.guruhni_sanash(_oqim(x), {kun}, s, tahlil, kesh, 7, yuklab_ol))
+    assert son == {kun: 1} and hamma == {kun: 2}
+    assert sorted(chaqiruv) == [(1, True), (2, True)]
+    assert kesh.d["7:1"]["t"] == "IMKON" and kesh.d["7:1"]["y"].startswith("15:30")
+    chaqiruv.clear()
+    asyncio.run(sanash.guruhni_sanash(_oqim(x), {kun}, s, tahlil, kesh, 7, yuklab_ol))
+    assert chaqiruv == []
+
+
 # ------------------------------------------------------------------ OCR
 
 def test_ocr_haqiqiy():
@@ -467,7 +516,21 @@ def test_ocr_haqiqiy():
     d.text((60, 440), "Tel: 73 240 04 40", fill="black", font=ImageFont.truetype(shrift, 20))
     buf = io.BytesIO()
     img.save(buf, "JPEG")
-    info = sanash.Tanigich().tahlil(buf.getvalue())
+    tan = sanash.Tanigich()
+    info = tan.tahlil(buf.getvalue())
     assert info["w"] == 576 and info["h"] == 1280
     assert sanash.rasm_baho(info, S)[0]
+    s = dict(S, faqat_screenshot=True)
+    assert sanash.rasm_baho(info, s)[0], info
+    assert tan.tahlil(buf.getvalue(), faqat_tepa=True)["y"].startswith("12:45")
+    # flayer: kamerada olingan rasm, tepada soat yo'q
+    flayer = Image.new("RGB", (960, 1280), (240, 230, 250))
+    d = ImageDraw.Draw(flayer)
+    d.text((80, 200), "YANGI YIL SIMFONIYASI!", fill="black", font=ImageFont.truetype(shrift, 48))
+    d.text((80, 320), "IMKON savdo markazi", fill="black", font=ImageFont.truetype(shrift, 40))
+    buf2 = io.BytesIO()
+    flayer.save(buf2, "JPEG")
+    finfo = tan.tahlil(buf2.getvalue())
+    assert sanash.rasm_baho(finfo, S)[0] is True
+    assert sanash.rasm_baho(finfo, s)[0] is False
     assert sanash.Tanigich().tahlil(b"rasm emas")["x"] == 1

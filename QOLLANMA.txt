@@ -6,6 +6,9 @@ Dastur nima qiladi
 - Faqat IMKON reklama posti ko'ringan screenshotlar sanaladi: rasm ichida "IMKON",
   "yangi yil simfoniyasi" yoki "73 240 04 40" yozuvlaridan biri bo'lishi kerak.
   Boshqa rasmlar sanalmaydi. Kim tashlagani hisobga olinmaydi, faqat soni.
+- Faqat TELEFON SCREENSHOTI sanaladi: rasmning eng tepasida telefon soati (masalan 15:30)
+  ko'rinishi kerak. Ko'chada tarqatilgan flayerning kamerada olingan rasmi sanalmaydi,
+  garchi unda IMKON yozuvi bo'lsa ham.
 - Screenshot tashlanmagan kunga 0 yozadi.
 - "Targ'ibot guruhlari" ustunida "+" qo'yilmagan filiallarga tegmaydi.
 - Siz qo'lda yozgan sonlarni o'zgartirmaydi, faqat bo'sh kataklarni to'ldiradi.
@@ -140,6 +143,8 @@ SOZLAMALAR (sozlamalar.ini)
   rejim = hammasi     barcha rasmlar sanaladi (tezroq, lekin boshqa rasmlar ham kiradi)
   belgilar = ...      rasmda shulardan biri bo'lsa sanaladi. Yangi aksiya bo'lsa,
                       uning so'zini vergul bilan qo'shing.
+  faqat_screenshot = ha   faqat tepasida telefon soati ko'ringan rasmlar (screenshotlar) sanaladi;
+                          flayer/kamera rasmlari sanalmaydi. "yoq" qilsangiz, soat tekshirilmaydi
   min_nisbat = 1.5    faqat tik (telefon screenshoti shaklidagi) rasmlar sanaladi
   qolda_yozilganni_ozgartirish = ha    qo'lda yozganlaringizni ham qayta sanab yozadi
   dastur_yozganini_qayta_sanash = ha   dastur oldin yozgan sonlarni qayta sanaydi

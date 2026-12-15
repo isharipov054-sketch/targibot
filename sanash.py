@@ -55,7 +55,8 @@ SESSIYA = os.path.join(PAPKA, "sessiya")
 
 TOSHKENT = dt.timezone(dt.timedelta(hours=5))
 EXCEL_0 = dt.datetime(1899, 12, 30)
-ZAXIRA_SONI = 100  # zaxira papkasida eng ko'pi bilan shuncha nusxa saqlanadi
+ZAXIRA_SONI = 100
+TEPA_ULUSH = 0.05  # rasm bo'yining tepadagi 5% i — telefon holat qatori (soat, batareya) shu yerda  # zaxira papkasida eng ko'pi bilan shuncha nusxa saqlanadi
 
 MOSLIK_VARAQ = "Moslik"
 PAPKA_VARAQ = "Papkadagi guruhlar"
@@ -101,7 +102,7 @@ def sozlamalarni_oqish(yol=SOZLAMALAR):
     s["rejim"] = cp.get("sanash", "rejim", fallback="imkon").strip().lower()
     if s["rejim"] not in ("imkon", "hammasi"):
         raise Xato("sozlamalar.ini da rejim faqat 'imkon' yoki 'hammasi' bo'lishi mumkin.")
-    belgilar = cp.get("sanash", "belgilar", fallback="IMKON, yangi yil simfoniyasi, 73 240 04 40, xEKQGgDwnidiZWMy")
+    belgilar = cp.get("sanash", "belgilar", fallback="IMKON, yangi yil simfoniyasi, 73 240 04 40")
     s["belgilar"] = [b.strip() for b in belgilar.split(",") if b.strip()]
     if s["rejim"] == "imkon" and not s["belgilar"]:
         raise Xato("sozlamalar.ini da 'belgilar' bo'sh. Masalan: belgilar = IMKON, yangi yil simfoniyasi, 73 240 04 40")
@@ -109,6 +110,7 @@ def sozlamalarni_oqish(yol=SOZLAMALAR):
         s["min_nisbat"] = float(cp.get("sanash", "min_nisbat", fallback="0").replace(",", ".") or 0)
     except ValueError:
         raise Xato("sozlamalar.ini da min_nisbat son bo'lishi kerak (masalan 0 yoki 1.5).")
+    s["faqat_screenshot"] = ha_yoq(cp.get("sanash", "faqat_screenshot", fallback="ha"))
     s["ustiga_yozish"] = ha_yoq(cp.get("sanash", "qolda_yozilganni_ozgartirish", fallback="yoq"))
     s["dastur_qayta"] = ha_yoq(cp.get("sanash", "dastur_yozganini_qayta_sanash", fallback="yoq"))
     s["bugun_ham"] = ha_yoq(cp.get("sanash", "bugunni_ham_sanash", fallback="yoq"))
@@ -238,6 +240,20 @@ def belgi_bormi(ocr_matn, belgilar):
     return belgi_topish(ocr_matn, belgilar) is not None
 
 
+_SOAT = re.compile(r"(?<!\d)([01]?\d|2[0-3])\s?[:.]\s?([0-5]\d)(?!\d)")
+
+
+def soat_bormi(matn):
+    """Telefon holat qatoridagi soat (15:30, 9:05) bormi."""
+    m = _SOAT.search(matn or "")
+    return m.group(0).replace(" ", "") if m else None
+
+
+def tepa_kerakmi(info, s):
+    """Keshdagi eski yozuvda tepadagi matn yo'q bo'lsa, rasmni tepasini o'qish kerak."""
+    return bool(s.get("faqat_screenshot")) and info is not None and not info.get("x") and "y" not in info
+
+
 def rasm_baho(info, s):
     """Kesh/OCR ma'lumotidan qaror: (sanaladimi, sabab)."""
     if not info:
@@ -248,9 +264,14 @@ def rasm_baho(info, s):
     if s.get("min_nisbat") and w and h / w < s["min_nisbat"]:
         return False, f"tik screenshot emas ({w}x{h})"
     b = belgi_topish(info.get("t", ""), s["belgilar"])
-    if b:
-        return True, f"topildi: {b}"
-    return False, "belgi yo'q"
+    if not b:
+        return False, "belgi yo'q"
+    if s.get("faqat_screenshot"):
+        soat = soat_bormi(info.get("y", ""))
+        if not soat:
+            return False, f"{b} bor, lekin screenshot emas (tepada telefon soati yo'q) — flayer/kamera rasmi"
+        return True, f"topildi: {b}; tepada soat {soat}"
+    return True, f"topildi: {b}"
 
 
 # --------------------------------------------------------------------- sanalar
@@ -715,20 +736,44 @@ class Tanigich:
         except Exception:
             self.ocr = RapidOCR()
 
-    def tahlil(self, rasm_baytlari):
-        """Qaytaradi: {"t": matn, "w": eni, "h": bo'yi} yoki buzilgan rasm uchun {"x": 1}."""
-        from PIL import Image
+    def _oqi(self, rasm):
         import numpy as np
+        r = self.ocr(np.array(rasm)[:, :, ::-1])
+        txts = list(getattr(r, "txts", None) or ())
+        boxes = getattr(r, "boxes", None)
+        if boxes is None or len(boxes) != len(txts):
+            boxes = [None] * len(txts)
+        return txts, boxes
+
+    def _tepa_kesma(self, rasm):
+        """Rasmning eng tepasidagi tasmani (telefon holat qatori) kattalashtirib o'qiydi."""
+        w, h = rasm.size
+        kesma = rasm.crop((0, 0, w, max(1, int(h * TEPA_ULUSH))))
+        kesma = kesma.resize((kesma.width * 2, kesma.height * 2))
+        txts, _ = self._oqi(kesma)
+        return " ".join(txts)
+
+    def tahlil(self, rasm_baytlari, faqat_tepa=False):
+        """
+        Qaytaradi: {"t": butun matn, "y": tepadagi (holat qatoridagi) matn, "w": eni, "h": bo'yi}
+        yoki buzilgan rasm uchun {"x": 1}. faqat_tepa=True: faqat "y", "w", "h" (eski kesh uchun).
+        """
+        from PIL import Image
         try:
             rasm = Image.open(io.BytesIO(rasm_baytlari))
             rasm.load()
             rasm = rasm.convert("RGB")
         except Exception:
-            return {"x": 1, "t": "", "w": 0, "h": 0}
+            return {"x": 1, "t": "", "y": "", "w": 0, "h": 0}
         w, h = rasm.size
-        r = self.ocr(np.array(rasm)[:, :, ::-1])
-        txts = getattr(r, "txts", None) or ()
-        return {"t": " ".join(txts)[:3000], "w": w, "h": h}
+        if faqat_tepa:
+            return {"y": self._tepa_kesma(rasm)[:300], "w": w, "h": h}
+        txts, boxes = self._oqi(rasm)
+        tepa = [t for b, t in zip(boxes, txts) if b is not None and float(min(p[1] for p in b)) < h * TEPA_ULUSH]
+        y = " ".join(tepa)
+        if not soat_bormi(y):  # mayda yozuv o'qilmay qolgan bo'lsa, tepani kattalashtirib qayta o'qiymiz
+            y = (y + " " + self._tepa_kesma(rasm)).strip()
+        return {"t": " ".join(txts)[:3000], "y": y[:300], "w": w, "h": h}
 
 
 class Kesh:
@@ -799,7 +844,7 @@ async def guruhni_sanash(xabarlar_oqimi, kunlar, s, tahlil, kesh, guruh_id, yukl
         if yozuvlar is not None:
             yozuvlar.append({"xabar": x, "kun": kun, "mos": mos, "sabab": sabab, "info": info or {}})
 
-    async def ishlov(x, kun, kalit):
+    async def ishlov(x, kun, kalit, eski=None):
         async with semafor:
             baytlar = await yuklab_ol(x)
             if not baytlar:
@@ -807,7 +852,10 @@ async def guruhni_sanash(xabarlar_oqimi, kunlar, s, tahlil, kesh, guruh_id, yukl
                 qayd(x, kun, None, False, "yuklanmadi")
                 return
             try:
-                info = await tahlil(baytlar)
+                if eski is not None:  # eski keshda faqat tepadagi matn yetishmaydi
+                    info = dict(eski, **await tahlil(baytlar, faqat_tepa=True))
+                else:
+                    info = await tahlil(baytlar)
             except Exception as e:
                 print(f"    (rasmni o'qib bo'lmadi: {e.__class__.__name__})")
                 chala.add(kun)
@@ -834,7 +882,9 @@ async def guruhni_sanash(xabarlar_oqimi, kunlar, s, tahlil, kesh, guruh_id, yukl
                 continue
             kalit = f"{guruh_id}:{x.id}"
             info = kesh.ol(kalit)
-            if info is not None:
+            if tepa_kerakmi(info, s):
+                vazifalar.append(asyncio.ensure_future(ishlov(x, kun, kalit, eski=info)))
+            elif info is not None:
                 mos, sabab = rasm_baho(info, s)
                 qayd(x, kun, info, mos, sabab)
             else:
@@ -1395,8 +1445,8 @@ async def sanab_chiqish(client, s, kataklar, moslik, papka_id, filial_tayyor=Non
     kesh = Kesh()
     ogoh, natija, hamma_natija = [], {}, {}
 
-    async def tahlil(baytlar):
-        return await loop.run_in_executor(ocr_ishchi, tanigich.tahlil, baytlar)
+    async def tahlil(baytlar, faqat_tepa=False):
+        return await loop.run_in_executor(ocr_ishchi, tanigich.tahlil, baytlar, faqat_tepa)
 
     try:
         filial_kunlar = {}

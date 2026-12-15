@@ -6,7 +6,8 @@ Windows noutbukda, o'z Telegram akkauntingiz bilan ishlaydi (server kerak emas).
 
 - Guruhlar faqat Telegramdagi papkadan olinadi (papka nomi `sozlamalar.ini` da).
 - Sanaladigan rasm: ichida `IMKON`, `yangi yil simfoniyasi` yoki `73 240 04 40` yozuvi bor rasm
-  (yozuv OCR bilan o'qiladi). Boshqa rasmlar sanalmaydi.
+  (yozuv OCR bilan o'qiladi) va tepasida telefon soati ko'rinadigan screenshot. Flayerning kamerada
+  olingan rasmi va boshqa rasmlar sanalmaydi.
 - Telegramda faqat o'qiydi: o'zgartiradigan so'rovlar (yuborish, o'chirish, "o'qildi" qilish...)
   dastur ichida bloklangan.
 - Qo'lda yozilgan sonlarga tegmaydi, faqat bo'sh kataklarni to'ldiradi (sozlamada o'zgartirsa bo'ladi).
